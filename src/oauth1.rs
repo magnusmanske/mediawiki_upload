@@ -5,7 +5,7 @@
 //! tokens (the login handshake) is the caller's business.
 
 use base64::Engine;
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use sha1::Sha1;
 use std::fmt;
 use std::sync::atomic::{AtomicU64, Ordering};

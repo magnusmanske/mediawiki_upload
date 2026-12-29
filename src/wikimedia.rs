@@ -193,11 +193,7 @@ impl Sha1Hash {
                 break;
             }
         }
-        let mut text: String = digits.iter().rev().collect();
-        while text.len() < 31 {
-            text.insert(0, '0');
-        }
-        text
+        format!("{:0>31}", digits.iter().rev().collect::<String>())
     }
 }
 
@@ -259,7 +255,7 @@ pub async fn file_facts(path: impl AsRef<Path>) -> Result<FileFacts, WikimediaEr
     }
     Ok(FileFacts {
         size,
-        sha1: Sha1Hash::from_digest(finish_sha1(hasher)),
+        sha1: Sha1Hash::from_digest(hasher.finalize().into()),
     })
 }
 
@@ -267,20 +263,8 @@ pub async fn file_facts(path: impl AsRef<Path>) -> Result<FileFacts, WikimediaEr
 pub fn bytes_facts(bytes: &[u8]) -> FileFacts {
     FileFacts {
         size: bytes.len() as u64,
-        sha1: Sha1Hash::from_digest(digest_array(Sha1Hasher::digest(bytes))),
+        sha1: Sha1Hash::from_digest(Sha1Hasher::digest(bytes).into()),
     }
-}
-
-fn finish_sha1(hasher: Sha1Hasher) -> [u8; 20] {
-    digest_array(hasher.finalize())
-}
-
-fn digest_array(digest: impl AsRef<[u8]>) -> [u8; 20] {
-    let mut bytes = [0u8; 20];
-    for (target, source) in bytes.iter_mut().zip(digest.as_ref()) {
-        *target = *source;
-    }
-    bytes
 }
 
 /// A file that already exists, or existed, on the wiki.
@@ -435,22 +419,17 @@ impl CommonsClient {
                 ("iilimit", "1"),
             ])
             .await?;
-        let Some(page) = answer.pointer("/query/pages/0") else {
+        let Some(page) = answer.pointer("/query/pages/0").filter(|page| {
+            !page
+                .get("missing")
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
+        }) else {
             return Ok(FilePage {
                 exists: false,
                 file: None,
             });
         };
-        if page
-            .get("missing")
-            .and_then(Value::as_bool)
-            .unwrap_or(false)
-        {
-            return Ok(FilePage {
-                exists: false,
-                file: None,
-            });
-        }
         let file = page
             .get("imageinfo")
             .and_then(Value::as_array)
@@ -591,22 +570,13 @@ impl CommonsClient {
 }
 
 fn file_list(value: Option<&Value>) -> Vec<FileInfo> {
-    value
-        .and_then(Value::as_array)
-        .map(|items| {
-            items
-                .iter()
-                .filter_map(|item| {
-                    let fallback = item
-                        .get("name")
-                        .and_then(Value::as_str)
-                        .or_else(|| item.get("title").and_then(Value::as_str))
-                        .unwrap_or_default();
-                    parse_file_info(item, fallback)
-                })
-                .collect()
-        })
-        .unwrap_or_default()
+    let Some(items) = value.and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    items
+        .iter()
+        .filter_map(|item| parse_file_info(item, ""))
+        .collect()
 }
 
 fn parse_file_info(value: &Value, fallback_name: &str) -> Option<FileInfo> {
@@ -682,7 +652,24 @@ mod tests {
     fn facts_for_bytes() {
         let facts = bytes_facts(b"test bytes");
         assert_eq!(facts.size, 10);
-        assert_eq!(facts.sha1.to_hex().len(), 40);
+        assert_eq!(
+            facts.sha1.to_hex(),
+            "a2db306ef4dd63447f2e45f711caa4ad08a09e9a"
+        );
+    }
+
+    #[test]
+    fn file_list_uses_name_then_title_then_empty_fallback() {
+        let items = serde_json::json!([
+            {"name": "Named.jpg", "size": 1, "sha1": HEX},
+            {"title": "File:Titled.jpg", "size": 2, "sha1": HEX},
+            {"size": 3, "sha1": HEX}
+        ]);
+        let names: Vec<String> = file_list(Some(&items))
+            .into_iter()
+            .map(|file| file.name)
+            .collect();
+        assert_eq!(names, ["Named.jpg", "Titled.jpg", ""]);
     }
 
     #[test]

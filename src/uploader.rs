@@ -319,19 +319,7 @@ impl Uploader {
         let builder = self.authorize(builder, "POST", &[])?;
         let answer = self.send(builder).await?;
         let status = parse_upload(&answer)?;
-
-        if status.result == "Warning" && !request.blocking_warnings.is_empty() {
-            if has_blocking_warning(request, &status) {
-                return Err(UploadError::Upload(upload_failure(status)));
-            }
-            if request.ignore_warnings {
-                let file_key = status.filekey.clone().ok_or(UploadError::MissingFileKey)?;
-                let status = self
-                    .stashed_upload(request, &token, &file_key, true)
-                    .await?;
-                return upload_success(status, request);
-            }
-        }
+        let status = self.handle_warnings(request, &token, status, None).await?;
         upload_success(status, request)
     }
 
@@ -382,28 +370,44 @@ impl Uploader {
         token: &str,
         initial_file_key: &str,
     ) -> Result<UploadSuccess, UploadError> {
-        let mut file_key = initial_file_key.to_string();
-        let mut status = self
+        let status = self
             .stashed_upload(
                 request,
                 token,
-                &file_key,
+                initial_file_key,
                 request.ignore_warnings && request.blocking_warnings.is_empty(),
             )
             .await?;
+        let status = self
+            .handle_warnings(request, token, status, Some(initial_file_key))
+            .await?;
+        upload_success(status, request)
+    }
 
+    /// Applies the blocking-warning policy to an upload that came back with
+    /// warnings, publishing the stash when the caller ignores warnings and no
+    /// blocking warning is present.
+    async fn handle_warnings(
+        &self,
+        request: &UploadRequest,
+        token: &str,
+        mut status: UploadStatus,
+        fallback_file_key: Option<&str>,
+    ) -> Result<UploadStatus, UploadError> {
         if status.result == "Warning" && !request.blocking_warnings.is_empty() {
             if has_blocking_warning(request, &status) {
                 return Err(UploadError::Upload(upload_failure(status)));
             }
             if request.ignore_warnings {
-                if let Some(key) = status.filekey.clone() {
-                    file_key = key;
-                }
+                let file_key = status
+                    .filekey
+                    .clone()
+                    .or_else(|| fallback_file_key.map(str::to_string))
+                    .ok_or(UploadError::MissingFileKey)?;
                 status = self.stashed_upload(request, token, &file_key, true).await?;
             }
         }
-        upload_success(status, request)
+        Ok(status)
     }
 
     async fn stashed_upload(
@@ -647,11 +651,8 @@ fn stashed_fields(
 struct UploadStatus {
     #[serde(default)]
     result: String,
-    #[serde(default)]
     filename: Option<String>,
-    #[serde(default)]
     filekey: Option<String>,
-    #[serde(default)]
     offset: Option<u64>,
     #[serde(default)]
     warnings: BTreeMap<String, Value>,

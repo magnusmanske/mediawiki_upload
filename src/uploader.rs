@@ -309,12 +309,7 @@ impl Uploader {
         let token = self.csrf_token().await?;
         let fields = upload_fields(request, &token);
 
-        let mut form = Form::new();
-        for (key, value) in &fields {
-            form = form.text(key.clone(), value.clone());
-        }
-        form = form.part("file", part);
-
+        let form = multipart_form(&fields, "file", part);
         let builder = self.client.post(self.api_url.clone()).multipart(form);
         let builder = self.authorize(builder, "POST", &[])?;
         let answer = self.send(builder).await?;
@@ -538,12 +533,7 @@ impl<'a> ChunkUpload<'a> {
         }
 
         let part = Part::bytes(chunk).file_name(format!("chunk-{}", self.index));
-        let mut form = Form::new();
-        for (key, value) in &fields {
-            form = form.text(key.clone(), value.clone());
-        }
-        form = form.part("chunk", part);
-
+        let form = multipart_form(&fields, "chunk", part);
         let builder = self
             .uploader
             .client
@@ -598,6 +588,14 @@ impl<'a> ChunkUpload<'a> {
             .commit_stashed(self.request, &self.token, &file_key)
             .await
     }
+}
+
+/// Builds a multipart form from text fields and one file part.
+fn multipart_form(fields: &[(String, String)], name: &str, part: Part) -> Form {
+    let form = fields.iter().fold(Form::new(), |form, (key, value)| {
+        form.text(key.clone(), value.clone())
+    });
+    form.part(name.to_owned(), part)
 }
 
 /// The parameters shared by every upload request.

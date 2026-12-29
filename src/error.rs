@@ -121,15 +121,13 @@ impl UploadFailure {
                 Value::Array(values) => values.first(),
                 other => Some(other),
             };
-            if let Some(first) = first {
-                let name = match first {
-                    Value::String(name) => Some(name.clone()),
-                    Value::Null | Value::Bool(_) => None,
-                    other => Some(other.to_string()),
-                };
-                if let Some(name) = name.filter(|name| !name.is_empty()) {
-                    parts.push(format!("identical file already on the wiki as \"{name}\""));
-                }
+            let name = first.and_then(|first| match first {
+                Value::String(name) if !name.is_empty() => Some(name.clone()),
+                Value::String(_) | Value::Null | Value::Bool(_) => None,
+                other => Some(other.to_string()),
+            });
+            if let Some(name) = name {
+                parts.push(format!("identical file already on the wiki as \"{name}\""));
             }
         }
         for (key, description) in KNOWN {

@@ -8,7 +8,7 @@
 //! The API implementation works anywhere. With the `toolforge-replicas`
 //! feature, the same checks can be made against the Toolforge wiki replicas.
 
-use crate::error::ApiError;
+use crate::error::{ApiError, snippet};
 use crate::filename::FileName;
 use crate::uploader::COMMONS_API;
 use reqwest::{Client, Url};
@@ -577,14 +577,7 @@ impl CommonsClient {
                 };
             }
         };
-        if let Some(error) = value.get("error") {
-            let mut error = ApiError::from_value(error);
-            if error.info.is_none() {
-                error.info = value
-                    .get("message")
-                    .and_then(Value::as_str)
-                    .map(str::to_string);
-            }
+        if let Some(error) = ApiError::from_response(&value) {
             return Err(WikimediaError::Api(error));
         }
         if !status.is_success() {
@@ -651,15 +644,6 @@ fn as_u64(value: Option<&Value>) -> Option<u64> {
         Value::String(text) => text.parse().ok(),
         _ => None,
     }
-}
-
-fn snippet(body: &str) -> String {
-    const LIMIT: usize = 500;
-    let mut text: String = body.chars().take(LIMIT).collect();
-    if text.len() < body.len() {
-        text.push('…');
-    }
-    text
 }
 
 #[cfg(test)]

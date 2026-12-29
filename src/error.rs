@@ -37,6 +37,17 @@ impl ApiError {
             });
         Self { code, info }
     }
+
+    pub(crate) fn from_response(value: &Value) -> Option<Self> {
+        let mut error = Self::from_value(value.get("error")?);
+        if error.info.is_none() {
+            error.info = value
+                .get("message")
+                .and_then(Value::as_str)
+                .map(str::to_string);
+        }
+        Some(error)
+    }
 }
 
 impl fmt::Display for ApiError {
@@ -162,6 +173,16 @@ fn warning_text(value: &Value) -> Option<String> {
         Value::Array(values) if values.is_empty() => None,
         other => Some(other.to_string()),
     }
+}
+
+/// The start of a response body, for error messages.
+pub(crate) fn snippet(body: &str) -> String {
+    const LIMIT: usize = 500;
+    let mut text: String = body.chars().take(LIMIT).collect();
+    if text.len() < body.len() {
+        text.push('…');
+    }
+    text
 }
 
 /// Anything that can go wrong while uploading a file.
@@ -338,5 +359,17 @@ mod tests {
 
         let error = ApiError::from_value(&json!("plain error"));
         assert_eq!(error.code, "plain error");
+    }
+
+    #[test]
+    fn api_error_uses_top_level_message() {
+        let response = json!({
+            "error": {"code": "mwoauth-invalid-authorization"},
+            "message": "Not authorized"
+        });
+        let error = ApiError::from_response(&response).expect("API error");
+        assert_eq!(error.code, "mwoauth-invalid-authorization");
+        assert_eq!(error.info.as_deref(), Some("Not authorized"));
+        assert!(ApiError::from_response(&json!({"query": {}})).is_none());
     }
 }

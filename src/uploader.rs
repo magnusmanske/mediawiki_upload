@@ -1,7 +1,7 @@
 //! Uploading a file to a MediaWiki wiki.
 
 use crate::credentials::Credentials;
-use crate::error::{ApiError, UploadError, UploadFailure};
+use crate::error::{ApiError, UploadError, UploadFailure, snippet};
 use crate::filename::FileName;
 use reqwest::header::AUTHORIZATION;
 use reqwest::multipart::{Form, Part};
@@ -477,14 +477,7 @@ impl Uploader {
                 };
             }
         };
-        if let Some(error) = value.get("error") {
-            let mut error = ApiError::from_value(error);
-            if error.info.is_none() {
-                error.info = value
-                    .get("message")
-                    .and_then(Value::as_str)
-                    .map(str::to_string);
-            }
+        if let Some(error) = ApiError::from_response(&value) {
             return Err(UploadError::Api(error));
         }
         if !status.is_success() {
@@ -724,15 +717,6 @@ fn file_error(path: &Path, source: std::io::Error) -> UploadError {
         path: path.to_path_buf(),
         source,
     }
-}
-
-fn snippet(body: &str) -> String {
-    const LIMIT: usize = 500;
-    let mut text: String = body.chars().take(LIMIT).collect();
-    if text.len() < body.len() {
-        text.push('…');
-    }
-    text
 }
 
 #[cfg(test)]

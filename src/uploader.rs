@@ -306,14 +306,22 @@ impl Uploader {
     ) -> Result<UploadSuccess, UploadError> {
         let token = self.csrf_token().await?;
         let fields = upload_fields(request, &token);
+        let status = self.send_multipart(&fields, "file", part).await?;
+        let status = self.handle_warnings(request, &token, status, None).await?;
+        upload_success(status, request)
+    }
 
-        let form = multipart_form(&fields, "file", part);
+    async fn send_multipart(
+        &self,
+        fields: &[(String, String)],
+        name: &str,
+        part: Part,
+    ) -> Result<UploadStatus, UploadError> {
+        let form = multipart_form(fields, name, part);
         let builder = self.client.post(self.api_url.clone()).multipart(form);
         let builder = self.authorize(builder, "POST", &[])?;
         let answer = self.send(builder).await?;
-        let status = parse_upload(&answer)?;
-        let status = self.handle_warnings(request, &token, status, None).await?;
-        upload_success(status, request)
+        parse_upload(&answer)
     }
 
     async fn upload_bytes_chunked(
@@ -500,15 +508,7 @@ impl<'a> ChunkUpload<'a> {
         }
 
         let part = Part::bytes(chunk).file_name(format!("chunk-{}", self.index));
-        let form = multipart_form(&fields, "chunk", part);
-        let builder = self
-            .uploader
-            .client
-            .post(self.uploader.api_url.clone())
-            .multipart(form);
-        let builder = self.uploader.authorize(builder, "POST", &[])?;
-        let answer = self.uploader.send(builder).await?;
-        parse_upload(&answer)
+        self.uploader.send_multipart(&fields, "chunk", part).await
     }
 
     async fn send(&mut self, chunk: Vec<u8>) -> Result<(), UploadError> {

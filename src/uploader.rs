@@ -215,13 +215,7 @@ impl Uploader {
         client: Client,
         credentials: Credentials,
     ) -> Result<Self, UploadError> {
-        let api_url = Url::parse(api_url.as_ref())?;
-        if !matches!(api_url.scheme(), "http" | "https") {
-            return Err(UploadError::InvalidScheme);
-        }
-        if api_url.host_str().is_none() {
-            return Err(UploadError::MissingHost);
-        }
+        let api_url = crate::api_url::parse(api_url.as_ref())?;
         Ok(Self {
             api_url,
             client,

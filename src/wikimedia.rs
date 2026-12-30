@@ -8,6 +8,7 @@
 //! The API implementation works anywhere. With the `toolforge-replicas`
 //! feature, the same checks can be made against the Toolforge wiki replicas.
 
+use crate::api_url::ApiUrlError;
 use crate::error::{ApiError, ResponseError};
 use crate::filename::FileName;
 use crate::uploader::COMMONS_API;
@@ -102,6 +103,16 @@ pub enum WikimediaError {
     #[cfg(feature = "toolforge-replicas")]
     #[error("the Toolforge replica query failed: {0}")]
     Database(#[from] toolforge::pool::mysql_async::Error),
+}
+
+impl From<ApiUrlError> for WikimediaError {
+    fn from(error: ApiUrlError) -> Self {
+        match error {
+            ApiUrlError::Parse(source) => Self::InvalidUrl(source),
+            ApiUrlError::InvalidScheme => Self::InvalidScheme,
+            ApiUrlError::MissingHost => Self::MissingHost,
+        }
+    }
 }
 
 impl From<ResponseError> for WikimediaError {
@@ -388,13 +399,7 @@ impl CommonsClient {
         client: Client,
         api_url: impl AsRef<str>,
     ) -> Result<Self, WikimediaError> {
-        let api_url = Url::parse(api_url.as_ref())?;
-        if !matches!(api_url.scheme(), "http" | "https") {
-            return Err(WikimediaError::InvalidScheme);
-        }
-        if api_url.host_str().is_none() {
-            return Err(WikimediaError::MissingHost);
-        }
+        let api_url = crate::api_url::parse(api_url.as_ref())?;
         Ok(Self { client, api_url })
     }
 

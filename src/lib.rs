@@ -58,6 +58,7 @@
 )]
 #![deny(missing_docs)]
 
+mod api_url;
 mod credentials;
 mod error;
 mod filename;

@@ -1,5 +1,6 @@
 //! Errors returned by the uploader.
 
+use crate::api_url::ApiUrlError;
 use crate::filename::FileNameError;
 use crate::oauth1::OAuthError;
 use serde_json::Value;
@@ -342,6 +343,16 @@ pub enum UploadError {
         /// The malformed value.
         value: Value,
     },
+}
+
+impl From<ApiUrlError> for UploadError {
+    fn from(error: ApiUrlError) -> Self {
+        match error {
+            ApiUrlError::Parse(source) => Self::InvalidUrl(source),
+            ApiUrlError::InvalidScheme => Self::InvalidScheme,
+            ApiUrlError::MissingHost => Self::MissingHost,
+        }
+    }
 }
 
 impl From<ResponseError> for UploadError {

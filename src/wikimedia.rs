@@ -30,6 +30,18 @@ pub use replicas::CommonsReplicas;
 /// How many duplicate entries the API checks return.
 const MAX_RESULTS: &str = "50";
 
+/// Size of a SHA-1 digest in bytes.
+const SHA1_BYTES: usize = 20;
+
+/// Length of a hexadecimal SHA-1 digest.
+const SHA1_HEX_LEN: usize = 40;
+
+/// Width of a base36 SHA-1 in MediaWiki's database columns.
+const SHA1_BASE36_LEN: usize = 31;
+
+/// Buffer size used when hashing a local file.
+const FILE_READ_BUFFER: usize = 64 * 1024;
+
 /// Failure modes of the Wikimedia helpers.
 #[derive(Debug, Error)]
 #[non_exhaustive]
@@ -128,17 +140,17 @@ impl From<ResponseError> for WikimediaError {
 /// A SHA-1 digest, held as bytes so that it compares the same whether it came
 /// from the API (hex) or from a replica database (base36).
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
-pub struct Sha1Hash([u8; 20]);
+pub struct Sha1Hash([u8; SHA1_BYTES]);
 
 impl Sha1Hash {
     /// Parses the 40-character hexadecimal form MediaWiki's API returns.
     pub fn from_hex(hex: &str) -> Result<Self, WikimediaError> {
         let text = hex.trim();
-        if text.len() != 40 {
+        if text.len() != SHA1_HEX_LEN {
             return Err(WikimediaError::InvalidSha1(hex.to_string()));
         }
         let bytes = text.as_bytes();
-        let mut digest = [0u8; 20];
+        let mut digest = [0u8; SHA1_BYTES];
         for (index, target) in digest.iter_mut().enumerate() {
             let high = hex_digit(bytes[index * 2]);
             let low = hex_digit(bytes[index * 2 + 1]);
@@ -154,10 +166,10 @@ impl Sha1Hash {
     /// `fa_sha1` database columns.
     pub fn from_base36(base36: &str) -> Result<Self, WikimediaError> {
         let text = base36.trim();
-        if text.is_empty() || text.len() > 31 {
+        if text.is_empty() || text.len() > SHA1_BASE36_LEN {
             return Err(WikimediaError::InvalidSha1(base36.to_string()));
         }
-        let mut digest = [0u8; 20];
+        let mut digest = [0u8; SHA1_BYTES];
         for character in text.bytes() {
             let digit = char::from(character)
                 .to_digit(36)
@@ -176,13 +188,13 @@ impl Sha1Hash {
     }
 
     /// Takes a 20-byte SHA-1 digest.
-    pub fn from_digest(digest: [u8; 20]) -> Self {
+    pub fn from_digest(digest: [u8; SHA1_BYTES]) -> Self {
         Self(digest)
     }
 
     /// The 40-character lowercase hexadecimal form.
     pub fn to_hex(self) -> String {
-        let mut text = String::with_capacity(40);
+        let mut text = String::with_capacity(SHA1_HEX_LEN);
         for byte in self.0 {
             let _ = write!(text, "{byte:02x}");
         }
@@ -211,7 +223,11 @@ impl Sha1Hash {
                 break;
             }
         }
-        format!("{:0>31}", digits.iter().rev().collect::<String>())
+        format!(
+            "{:0>width$}",
+            digits.iter().rev().collect::<String>(),
+            width = SHA1_BASE36_LEN
+        )
     }
 }
 
@@ -248,7 +264,7 @@ pub async fn file_facts(path: impl AsRef<Path>) -> Result<FileFacts, WikimediaEr
         .map_err(|source| file_error(path, source))?;
     let mut hasher = Sha1Hasher::new();
     let mut size = 0u64;
-    let mut buffer = vec![0u8; 64 * 1024];
+    let mut buffer = vec![0u8; FILE_READ_BUFFER];
     loop {
         let read = file
             .read(&mut buffer)

@@ -121,12 +121,7 @@ impl UploadFailure {
                 Value::Array(values) => values.first(),
                 other => Some(other),
             };
-            let name = first.and_then(|first| match first {
-                Value::String(name) if !name.is_empty() => Some(name.clone()),
-                Value::String(_) | Value::Null | Value::Bool(_) => None,
-                other => Some(other.to_string()),
-            });
-            if let Some(name) = name {
+            if let Some(name) = first.and_then(non_empty_text) {
                 parts.push(format!("identical file already on the wiki as \"{name}\""));
             }
         }
@@ -166,9 +161,15 @@ impl std::error::Error for UploadFailure {}
 /// name. Booleans and empty values only confirm that the warning applies.
 fn warning_text(value: &Value) -> Option<String> {
     match value {
+        Value::Array(values) if values.is_empty() => None,
+        other => non_empty_text(other),
+    }
+}
+
+fn non_empty_text(value: &Value) -> Option<String> {
+    match value {
         Value::String(text) if !text.is_empty() => Some(text.clone()),
         Value::String(_) | Value::Null | Value::Bool(_) => None,
-        Value::Array(values) if values.is_empty() => None,
         other => Some(other.to_string()),
     }
 }

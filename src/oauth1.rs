@@ -4,6 +4,7 @@
 //! access token. Only request signing is implemented here; obtaining the
 //! tokens (the login handshake) is the caller's business.
 
+use crate::param;
 use base64::Engine;
 use hmac::{Hmac, KeyInit, Mac};
 use sha1::Sha1;
@@ -90,7 +91,7 @@ impl OAuth1 {
             &self.consumer_secret,
             &self.access_token_secret,
         )?;
-        oauth.push(("oauth_signature".to_string(), signature));
+        oauth.push(param("oauth_signature", signature));
 
         let fields: Vec<String> = oauth
             .iter()
@@ -105,15 +106,12 @@ impl OAuth1 {
         let nonce = format!("{timestamp:x}{counter:x}{:x}", std::process::id());
 
         Ok(vec![
-            ("oauth_consumer_key".to_string(), self.consumer_key.clone()),
-            ("oauth_token".to_string(), self.access_token.clone()),
-            ("oauth_version".to_string(), "1.0".to_string()),
-            ("oauth_nonce".to_string(), nonce),
-            ("oauth_timestamp".to_string(), timestamp.to_string()),
-            (
-                "oauth_signature_method".to_string(),
-                "HMAC-SHA1".to_string(),
-            ),
+            param("oauth_consumer_key", &self.consumer_key),
+            param("oauth_token", &self.access_token),
+            param("oauth_version", "1.0"),
+            param("oauth_nonce", nonce),
+            param("oauth_timestamp", timestamp),
+            param("oauth_signature_method", "HMAC-SHA1"),
         ])
     }
 }

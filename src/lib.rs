@@ -72,3 +72,8 @@ pub use error::{ApiError, UploadError, UploadFailure};
 pub use filename::{FileName, FileNameError};
 pub use oauth1::{OAuth1, OAuthError};
 pub use uploader::{COMMONS_API, DEFAULT_CHUNK_SIZE, UploadRequest, UploadSuccess, Uploader};
+
+/// Builds a string key/value pair for API parameters or form fields.
+pub(crate) fn param(key: &str, value: impl ToString) -> (String, String) {
+    (key.to_string(), value.to_string())
+}

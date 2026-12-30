@@ -3,6 +3,7 @@
 use crate::credentials::Credentials;
 use crate::error::{ResponseError, UploadError, UploadFailure};
 use crate::filename::FileName;
+use crate::param;
 use reqwest::header::AUTHORIZATION;
 use reqwest::multipart::{Form, Part};
 use reqwest::{Client, RequestBuilder};
@@ -422,10 +423,10 @@ impl Uploader {
 
     async fn csrf_token(&self) -> Result<String, UploadError> {
         let params = [
-            field("action", "query"),
-            field("meta", "tokens"),
-            field("type", "csrf"),
-            field("format", "json"),
+            param("action", "query"),
+            param("meta", "tokens"),
+            param("type", "csrf"),
+            param("format", "json"),
         ];
         let answer = self.post_form(&params).await?;
         answer
@@ -494,14 +495,14 @@ impl<'a> ChunkUpload<'a> {
     async fn upload_chunk(&self, chunk: Vec<u8>) -> Result<UploadStatus, UploadError> {
         let mut fields = common_fields(self.request);
         fields.extend([
-            field("filesize", self.size),
-            field("offset", self.offset),
-            field("stash", 1),
-            field("ignorewarnings", 1),
-            field("token", &self.token),
+            param("filesize", self.size),
+            param("offset", self.offset),
+            param("stash", 1),
+            param("ignorewarnings", 1),
+            param("token", &self.token),
         ]);
         if let Some(file_key) = self.file_key.as_deref() {
-            fields.push(field("filekey", file_key));
+            fields.push(param("filekey", file_key));
         }
 
         let part = Part::bytes(chunk).file_name(format!("chunk-{}", self.index));
@@ -569,28 +570,23 @@ fn multipart_form(fields: &[(String, String)], name: &str, part: Part) -> Form {
     form.part(name.to_owned(), part)
 }
 
-/// Builds a form field pair.
-fn field(key: &str, value: impl ToString) -> (String, String) {
-    (key.to_string(), value.to_string())
-}
-
 /// The action, format, assertion and file name shared by upload requests.
 fn common_fields(request: &UploadRequest) -> Vec<(String, String)> {
     vec![
-        field("action", "upload"),
-        field("format", "json"),
-        field("assert", "user"),
-        field("filename", request.filename.as_str()),
+        param("action", "upload"),
+        param("format", "json"),
+        param("assert", "user"),
+        param("filename", request.filename.as_str()),
     ]
 }
 
 /// The parameters shared by every upload request.
 fn base_fields(request: &UploadRequest) -> Vec<(String, String)> {
     let mut fields = common_fields(request);
-    fields.push(field("comment", &request.comment));
-    fields.push(field("text", &request.text));
+    fields.push(param("comment", &request.comment));
+    fields.push(param("text", &request.text));
     if !request.tags.is_empty() {
-        fields.push(field("tags", request.tags.join("|")));
+        fields.push(param("tags", request.tags.join("|")));
     }
     fields
 }
@@ -598,9 +594,9 @@ fn base_fields(request: &UploadRequest) -> Vec<(String, String)> {
 /// The parameters MediaWiki needs for a first, unchunked upload request.
 fn upload_fields(request: &UploadRequest, token: &str) -> Vec<(String, String)> {
     let mut fields = base_fields(request);
-    fields.push(field("token", token));
+    fields.push(param("token", token));
     if request.sends_ignorewarnings() {
-        fields.push(field("ignorewarnings", 1));
+        fields.push(param("ignorewarnings", 1));
     }
     fields
 }
@@ -615,10 +611,10 @@ fn stashed_fields(
     ignore_warnings: bool,
 ) -> Vec<(String, String)> {
     let mut fields = base_fields(request);
-    fields.push(field("token", token));
-    fields.push(field("filekey", file_key));
+    fields.push(param("token", token));
+    fields.push(param("filekey", file_key));
     if ignore_warnings {
-        fields.push(field("ignorewarnings", 1));
+        fields.push(param("ignorewarnings", 1));
     }
     fields
 }

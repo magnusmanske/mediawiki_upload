@@ -31,6 +31,10 @@ pub enum OAuthError {
     #[error("the URL for OAuth signing has no host")]
     MissingHost,
 
+    /// The system clock is before the Unix epoch, so no timestamp can be made.
+    #[error("the system clock is before the Unix epoch: {0}")]
+    Clock(#[from] std::time::SystemTimeError),
+
     /// The HMAC key could not be set up.
     #[error("could not sign the OAuth request: {0}")]
     Signing(String),
@@ -76,7 +80,7 @@ impl OAuth1 {
         url: &str,
         params: &[(String, String)],
     ) -> Result<String, OAuthError> {
-        let mut oauth = self.oauth_params();
+        let mut oauth = self.oauth_params()?;
         let mut signed = params.to_vec();
         signed.extend(oauth.iter().cloned());
         let signature = sign(
@@ -95,15 +99,12 @@ impl OAuth1 {
         Ok(format!("OAuth {}", fields.join(", ")))
     }
 
-    fn oauth_params(&self) -> Vec<(String, String)> {
-        let timestamp = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|duration| duration.as_secs())
-            .unwrap_or_default();
+    fn oauth_params(&self) -> Result<Vec<(String, String)>, OAuthError> {
+        let timestamp = unix_timestamp(SystemTime::now())?;
         let counter = NONCE.fetch_add(1, Ordering::Relaxed);
         let nonce = format!("{timestamp:x}{counter:x}{:x}", std::process::id());
 
-        vec![
+        Ok(vec![
             ("oauth_consumer_key".to_string(), self.consumer_key.clone()),
             ("oauth_token".to_string(), self.access_token.clone()),
             ("oauth_version".to_string(), "1.0".to_string()),
@@ -113,8 +114,13 @@ impl OAuth1 {
                 "oauth_signature_method".to_string(),
                 "HMAC-SHA1".to_string(),
             ),
-        ]
+        ])
     }
+}
+
+/// Seconds since the Unix epoch, or an error if the clock is before it.
+fn unix_timestamp(time: SystemTime) -> Result<u64, OAuthError> {
+    Ok(time.duration_since(UNIX_EPOCH)?.as_secs())
 }
 
 impl fmt::Debug for OAuth1 {
@@ -237,6 +243,15 @@ mod tests {
         let without = sign("POST", url, &params[..1], "consumer", "token").expect("signing");
         let with = sign("POST", url, &params, "consumer", "token").expect("signing");
         assert_eq!(without, with);
+    }
+
+    #[test]
+    fn clock_before_epoch_is_an_error() {
+        let before = UNIX_EPOCH
+            .checked_sub(std::time::Duration::from_secs(1))
+            .expect("time before epoch");
+        assert!(matches!(unix_timestamp(before), Err(OAuthError::Clock(_))));
+        assert_eq!(unix_timestamp(UNIX_EPOCH).expect("epoch"), 0);
     }
 
     #[test]

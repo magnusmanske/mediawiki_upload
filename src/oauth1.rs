@@ -147,9 +147,8 @@ fn sign(
     let scheme = parsed.scheme();
 
     let mut base = format!("{scheme}://{host}");
-    if let Some(port) = parsed.port()
-        && !matches!((scheme, port), ("http", 80) | ("https", 443))
-    {
+    // `Url::port` already omits the scheme's default port.
+    if let Some(port) = parsed.port() {
         base.push_str(&format!(":{port}"));
     }
     base.push_str(parsed.path());

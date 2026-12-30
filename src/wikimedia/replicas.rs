@@ -130,10 +130,14 @@ fn file_info_from_row(row: &Row) -> Result<FileInfo, WikimediaError> {
     let sha1 = row
         .get::<String, _>(2)
         .ok_or_else(|| unexpected("missing SHA-1"))?;
+    file_info(name, size, &sha1)
+}
+
+fn file_info(name: String, size: u64, sha1: &str) -> Result<FileInfo, WikimediaError> {
     Ok(FileInfo {
         name,
         size,
-        sha1: Sha1Hash::from_base36(&sha1)?,
+        sha1: Sha1Hash::from_base36(sha1)?,
         mime: None,
         url: None,
     })
@@ -142,5 +146,33 @@ fn file_info_from_row(row: &Row) -> Result<FileInfo, WikimediaError> {
 fn unexpected(message: &str) -> WikimediaError {
     WikimediaError::Unexpected {
         message: message.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const BASE36: &str = "jnqovekis95cwt259scunaikycp1wc3";
+
+    #[test]
+    fn converts_base36_rows_to_file_info() {
+        let file = file_info("Example.jpg".to_string(), 10, BASE36).expect("file info");
+        assert_eq!(file.name, "Example.jpg");
+        assert_eq!(file.size, 10);
+        assert_eq!(
+            file.sha1.to_hex(),
+            "a84d2a201166a7db1d3fdba63dece1b1d068e2f3"
+        );
+        assert_eq!(file.mime, None);
+        assert_eq!(file.url, None);
+    }
+
+    #[test]
+    fn rejects_invalid_base36_rows() {
+        assert!(matches!(
+            file_info("Example.jpg".to_string(), 10, "not/a/hash"),
+            Err(WikimediaError::InvalidSha1(_))
+        ));
     }
 }

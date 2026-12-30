@@ -148,6 +148,11 @@ impl UploadRequest {
     fn sends_ignorewarnings(&self) -> bool {
         self.ignore_warnings && self.blocking_warnings.is_empty()
     }
+
+    /// The chunk size to use for a file of `size` bytes, if it should be chunked.
+    fn chunk_size_for(&self, size: u64) -> Option<u64> {
+        self.chunk_size.filter(|&chunk_size| size > chunk_size)
+    }
 }
 
 /// Pushes `value` unless it is empty or already in `list`.
@@ -244,7 +249,7 @@ impl Uploader {
     ) -> Result<UploadSuccess, UploadError> {
         let bytes = bytes.into();
         let size = bytes.len() as u64;
-        if let Some(chunk_size) = request.chunk_size.filter(|&chunk_size| size > chunk_size) {
+        if let Some(chunk_size) = request.chunk_size_for(size) {
             return self
                 .upload_bytes_chunked(bytes, size, chunk_size, request)
                 .await;
@@ -272,7 +277,7 @@ impl Uploader {
             });
         }
         let size = metadata.len();
-        if let Some(chunk_size) = request.chunk_size.filter(|&chunk_size| size > chunk_size) {
+        if let Some(chunk_size) = request.chunk_size_for(size) {
             return self
                 .upload_file_chunked(path, size, chunk_size, request)
                 .await;

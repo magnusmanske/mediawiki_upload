@@ -19,7 +19,7 @@ const FORBIDDEN_CHARACTERS: [char; 8] = ['#', '<', '>', '[', ']', '|', '{', '}']
 /// A `FileName` is never empty, never carries a `File:` or `Image:` prefix,
 /// uses underscores rather than spaces, and starts with an upper-case letter.
 /// Constructing one therefore settles those questions before an upload.
-#[derive(Clone, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct FileName(String);
 
 /// Why a file name could not be constructed.
@@ -111,12 +111,6 @@ impl fmt::Display for FileName {
     }
 }
 
-impl fmt::Debug for FileName {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_tuple("FileName").field(&self.0).finish()
-    }
-}
-
 impl AsRef<str> for FileName {
     fn as_ref(&self) -> &str {
         &self.0
@@ -133,9 +127,8 @@ impl FromStr for FileName {
 
 /// Case-insensitive prefix stripping that also stays on UTF-8 boundaries.
 fn strip_prefix_ci<'a>(text: &'a str, prefix: &str) -> Option<&'a str> {
-    text.get(..prefix.len())
-        .filter(|head| head.eq_ignore_ascii_case(prefix))
-        .map(|_| &text[prefix.len()..])
+    let (head, tail) = text.split_at_checked(prefix.len())?;
+    head.eq_ignore_ascii_case(prefix).then_some(tail)
 }
 
 #[cfg(test)]

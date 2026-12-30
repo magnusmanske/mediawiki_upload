@@ -148,13 +148,10 @@ impl Sha1Hash {
         }
         let mut digest = [0u8; 20];
         for character in text.bytes() {
-            let digit = match character {
-                b'0'..=b'9' => character - b'0',
-                b'a'..=b'z' => character - b'a' + 10,
-                b'A'..=b'Z' => character - b'A' + 10,
-                _ => return Err(WikimediaError::InvalidSha1(base36.to_string())),
-            };
-            let mut carry = u32::from(digit);
+            let digit = char::from(character)
+                .to_digit(36)
+                .ok_or_else(|| WikimediaError::InvalidSha1(base36.to_string()))?;
+            let mut carry = digit;
             for byte in digest.iter_mut().rev() {
                 let value = u32::from(*byte) * 36 + carry;
                 *byte = value as u8;
@@ -220,12 +217,7 @@ impl fmt::Debug for Sha1Hash {
 }
 
 fn hex_digit(byte: u8) -> Option<u8> {
-    match byte {
-        b'0'..=b'9' => Some(byte - b'0'),
-        b'a'..=b'f' => Some(byte - b'a' + 10),
-        b'A'..=b'F' => Some(byte - b'A' + 10),
-        _ => None,
-    }
+    char::from(byte).to_digit(16).map(|digit| digit as u8)
 }
 
 /// The facts about a local file that a Commons check needs.

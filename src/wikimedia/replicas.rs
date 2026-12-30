@@ -37,6 +37,11 @@ pub struct CommonsReplicas {
 
 impl CommonsReplicas {
     /// Creates a replica pool on the analytics cluster.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`WikimediaError::Toolforge`] if the Toolforge credentials or
+    /// replica pool cannot be created.
     pub fn new() -> Result<Self, WikimediaError> {
         Ok(Self {
             pool: WikiPool::new(ANALYTICS_CLUSTER)?,
@@ -54,6 +59,12 @@ impl CommonsReplicas {
     }
 
     /// Runs the checks a transfer tool needs before uploading `filename`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`WikimediaError::Toolforge`] or [`WikimediaError::Database`]
+    /// if connecting to or querying the replica fails, and
+    /// [`WikimediaError::InvalidSha1`] if a stored SHA-1 is malformed.
     pub async fn check(
         &self,
         filename: &FileName,

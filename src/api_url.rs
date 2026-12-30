@@ -2,11 +2,20 @@
 
 use url::Url;
 
+/// A URL could not be parsed.
+///
+/// This wraps the URL parser's error so that [`url::ParseError`] does not
+/// become part of this crate's public API; the original error is available as
+/// the [`std::error::Error::source`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error(transparent)]
+pub struct UrlParseError(#[from] url::ParseError);
+
 /// Why an API URL could not be used.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum ApiUrlError {
     /// The URL could not be parsed.
-    Parse(url::ParseError),
+    Parse(UrlParseError),
     /// The URL does not use HTTP or HTTPS.
     InvalidScheme,
     /// The URL has no host.
@@ -15,7 +24,9 @@ pub(crate) enum ApiUrlError {
 
 /// Parses an API URL and checks that it can receive requests.
 pub(crate) fn parse(url: &str) -> Result<Url, ApiUrlError> {
-    let url = Url::parse(url).map_err(ApiUrlError::Parse)?;
+    let url = Url::parse(url)
+        .map_err(UrlParseError::from)
+        .map_err(ApiUrlError::Parse)?;
     if !matches!(url.scheme(), "http" | "https") {
         return Err(ApiUrlError::InvalidScheme);
     }

@@ -37,6 +37,7 @@ wiremock = "0.6"
 
 [lints.rust]
 unsafe_code = "forbid"
+missing_docs = "deny"
 
 [lints.clippy]
 unwrap_used = "warn"

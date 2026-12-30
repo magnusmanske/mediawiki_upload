@@ -22,7 +22,7 @@
 //! let request = UploadRequest::new(FileName::new("Example photo.jpg")?)
 //!     .text("== {{int:filedesc}} ==\n{{Information|Description=…}}\n")
 //!     .comment("Transferred from https://example.org/photo")
-//!     .ignore_warnings(true)
+//!     .ignore_warnings()
 //!     .block_duplicates();
 //!
 //! let result = uploader.upload_file("photo.jpg", request).await?;
@@ -50,13 +50,7 @@
 //! There is deliberately no automatic retry: an upload is not always
 //! idempotent, and a retry policy belongs to the tool that knows whether the
 //! previous attempt may have succeeded.
-#![forbid(unsafe_code)]
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
-#![cfg_attr(
-    not(test),
-    warn(clippy::unwrap_used, clippy::expect_used, clippy::panic)
-)]
-#![deny(missing_docs)]
 
 mod api_url;
 mod credentials;
@@ -68,8 +62,9 @@ mod uploader;
 #[cfg(feature = "wikimedia")]
 pub mod wikimedia;
 
+pub use api_url::UrlParseError;
 pub use credentials::Credentials;
-pub use error::{ApiError, UploadError, UploadFailure};
+pub use error::{ApiError, ApiResponseError, UploadError, UploadFailure};
 pub use filename::{FileName, FileNameError};
 pub use oauth1::{OAuth1, OAuthError};
 pub use uploader::{COMMONS_API, DEFAULT_CHUNK_SIZE, UploadRequest, UploadSuccess, Uploader};

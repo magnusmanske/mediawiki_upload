@@ -1,7 +1,7 @@
 //! Uploading a file to a MediaWiki wiki.
 
 use crate::credentials::Credentials;
-use crate::error::{ResponseError, UploadError, UploadFailure};
+use crate::error::{ApiResponseError, UploadError, UploadFailure};
 use crate::filename::FileName;
 use crate::param;
 use reqwest::header::AUTHORIZATION;
@@ -30,6 +30,7 @@ pub const DEFAULT_CHUNK_SIZE: u64 = 5 * 1024 * 1024;
 /// The filename is normalized by [`FileName`]. Everything else is optional:
 /// by default no warnings are ignored and no warnings block the upload, so
 /// the wiki is free to report them and the caller can decide what to do.
+#[must_use]
 #[derive(Debug, Clone)]
 pub struct UploadRequest {
     filename: FileName,
@@ -67,13 +68,20 @@ impl UploadRequest {
         self
     }
 
-    /// Whether to pass `ignorewarnings` to the wiki.
+    /// Ignores warnings when the wiki reports them, by passing
+    /// `ignorewarnings`.
     ///
-    /// This defaults to `false`. Ignoring warnings can overwrite an existing
+    /// This is off by default. Ignoring warnings can overwrite an existing
     /// file, so enable it only when the caller has checked the target name or
     /// when warnings are inspected with [`Self::blocking_warnings`].
-    pub fn ignore_warnings(mut self, ignore: bool) -> Self {
-        self.ignore_warnings = ignore;
+    pub fn ignore_warnings(mut self) -> Self {
+        self.ignore_warnings = true;
+        self
+    }
+
+    /// Keeps warnings from being ignored, which is the default.
+    pub fn respect_warnings(mut self) -> Self {
+        self.ignore_warnings = false;
         self
     }
 
@@ -197,6 +205,12 @@ impl Uploader {
     /// something else. There is no overall or read timeout, because a large
     /// upload may legitimately take a long time; use [`Self::with_client`] to
     /// supply a client with timeouts suited to the tool.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`UploadError::InvalidUrl`], [`UploadError::InvalidScheme`] or
+    /// [`UploadError::MissingHost`] if `api_url` is not a usable HTTP(S) URL,
+    /// and [`UploadError::Http`] if the HTTP client cannot be built.
     pub fn new(
         api_url: impl AsRef<str>,
         user_agent: impl AsRef<str>,
@@ -215,6 +229,11 @@ impl Uploader {
     /// The client must carry a User-Agent header, as Wikimedia's policy
     /// requires. This is also the way to use session cookies or a custom TLS
     /// or proxy configuration.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`UploadError::InvalidUrl`], [`UploadError::InvalidScheme`] or
+    /// [`UploadError::MissingHost`] if `api_url` is not a usable HTTP(S) URL.
     pub fn with_client(
         api_url: impl AsRef<str>,
         client: Client,
@@ -229,6 +248,10 @@ impl Uploader {
     }
 
     /// Creates an uploader for Wikimedia Commons.
+    ///
+    /// # Errors
+    ///
+    /// See [`Self::new`].
     pub fn commons(
         user_agent: impl AsRef<str>,
         credentials: Credentials,
@@ -242,6 +265,11 @@ impl Uploader {
     }
 
     /// Uploads an in-memory file.
+    ///
+    /// # Errors
+    ///
+    /// Returns an [`UploadError`] when a request fails, the wiki reports an API
+    /// error, or the upload is refused by its warnings.
     pub async fn upload_bytes(
         &self,
         bytes: impl Into<Vec<u8>>,
@@ -262,6 +290,12 @@ impl Uploader {
     ///
     /// Files larger than the request's `chunk_size` are uploaded in chunks
     /// instead.
+    ///
+    /// # Errors
+    ///
+    /// Returns an [`UploadError`] when the file cannot be read or is not a
+    /// regular file, a request fails, the wiki reports an API error, or the
+    /// upload is refused by its warnings.
     pub async fn upload_file(
         &self,
         path: impl AsRef<Path>,
@@ -294,6 +328,11 @@ impl Uploader {
     /// An [`UploadFailure`] carries the `file_key` of such a file. A caller
     /// that has inspected the warnings and decided to publish anyway can pass
     /// it here together with the request used for the upload.
+    ///
+    /// # Errors
+    ///
+    /// Returns an [`UploadError`] when a request fails, the wiki reports an API
+    /// error, or it refuses to publish the stashed file.
     pub async fn publish_stashed(
         &self,
         request: &UploadRequest,
@@ -357,7 +396,8 @@ impl Uploader {
         let mut upload = ChunkUpload::start(self, &request, size).await?;
         let mut offset = 0u64;
         while offset < size {
-            let this_len = (size - offset).min(chunk_size) as usize;
+            let this_len = usize::try_from((size - offset).min(chunk_size))
+                .map_err(|_| UploadError::ChunkTooLarge(chunk_size))?;
             let mut buffer = vec![0u8; this_len];
             file.read_exact(&mut buffer)
                 .await
@@ -469,7 +509,7 @@ impl Uploader {
         let response = builder.send().await?;
         let status = response.status();
         let body = response.text().await?;
-        Ok(ResponseError::parse(status, &body)?)
+        Ok(ApiResponseError::parse(status, &body)?)
     }
 }
 
@@ -639,7 +679,7 @@ fn parse_upload(answer: &Value) -> Result<UploadStatus, UploadError> {
         .ok_or_else(|| UploadError::MissingUpload {
             body: answer.to_string(),
         })?;
-    serde_json::from_value(upload.clone()).map_err(|source| UploadError::MalformedUpload {
+    UploadStatus::deserialize(upload).map_err(|source| UploadError::MalformedUpload {
         source,
         value: upload.clone(),
     })
@@ -706,13 +746,20 @@ mod tests {
 
     #[test]
     fn ignore_warnings_without_checks_is_sent() {
-        let fields = upload_fields(&request().ignore_warnings(true), "token");
+        let fields = upload_fields(&request().ignore_warnings(), "token");
         assert!(fields.contains(&("ignorewarnings".to_string(), "1".to_string())));
     }
 
     #[test]
+    fn respect_warnings_removes_ignorewarnings() {
+        let request = request().ignore_warnings().respect_warnings();
+        let fields = upload_fields(&request, "token");
+        assert!(!fields.iter().any(|(key, _)| key == "ignorewarnings"));
+    }
+
+    #[test]
     fn blocking_warnings_prevent_ignorewarnings_in_the_first_request() {
-        let fields = upload_fields(&request().ignore_warnings(true).block_duplicates(), "token");
+        let fields = upload_fields(&request().ignore_warnings().block_duplicates(), "token");
         assert!(!fields.iter().any(|(key, _)| key == "ignorewarnings"));
     }
 

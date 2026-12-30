@@ -32,7 +32,7 @@ for a request:
 ```rust
 let request = UploadRequest::new(filename)
     .chunked()                 // 5 MiB chunks, files larger than that
-    .ignore_warnings(true)
+    .ignore_warnings()
     .block_duplicates();
 
 let result = uploader.upload_file("large-video.webm", request).await?;
@@ -125,7 +125,7 @@ async fn upload() -> Result<(), mediawiki_upload::UploadError> {
     let request = UploadRequest::new(FileName::new("Example photo.jpg")?)
         .text("== {{int:filedesc}} ==\n{{Information|Description=…}}\n")
         .comment("Transferred from https://example.org/photo")
-        .ignore_warnings(true)
+        .ignore_warnings()
         .block_duplicates();
 
     let result = uploader.upload_file("photo.jpg", request).await?;
@@ -143,8 +143,9 @@ Credentials::None)`.
 * OAuth secrets and bearer tokens are redacted in `Debug` output.
 * The default HTTP client does not follow redirects, so an authenticated POST
   cannot be redirected somewhere else.
-* `ignore_warnings` defaults to `false`; enabling it can overwrite an existing
-  file. Use `block_duplicates()` when warnings are meant to be inspected.
+* Warnings are not ignored by default; `ignore_warnings()` can overwrite an
+  existing file. Use `block_duplicates()` when warnings are meant to be
+  inspected.
 * The crate contains no `unsafe` code.
 
 ## Testing

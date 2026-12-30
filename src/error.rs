@@ -1,6 +1,6 @@
 //! Errors returned by the uploader.
 
-use crate::api_url::ApiUrlError;
+use crate::api_url::{ApiUrlError, UrlParseError};
 use crate::filename::FileNameError;
 use crate::oauth1::OAuthError;
 use serde_json::Value;
@@ -189,21 +189,36 @@ pub(crate) fn snippet(body: &str) -> String {
     text
 }
 
-/// A failed Action API response, classified before conversion to a public
-/// error type.
-pub(crate) enum ResponseError {
+/// A failed Action API response: an HTTP error, a JSON parse error, or an
+/// error object returned by the API.
+#[derive(Debug, Error)]
+#[non_exhaustive]
+pub enum ApiResponseError {
+    /// The wiki answered with something that is not JSON.
+    #[error("the wiki API answer is not JSON: {source}; body: {body}")]
     Json {
+        /// The JSON parse error.
+        #[source]
         source: serde_json::Error,
+        /// The start of the response body.
         body: String,
     },
+
+    /// The wiki answered with a non-success HTTP status.
+    #[error("the wiki API returned HTTP {status}: {body}")]
     HttpStatus {
+        /// The status code.
         status: reqwest::StatusCode,
+        /// The start of the response body.
         body: String,
     },
-    Api(ApiError),
+
+    /// The wiki returned an API error object.
+    #[error(transparent)]
+    Api(#[from] ApiError),
 }
 
-impl ResponseError {
+impl ApiResponseError {
     /// Parses a response body and checks it against its HTTP status.
     pub(crate) fn parse(status: reqwest::StatusCode, body: &str) -> Result<Value, Self> {
         let value: Value = serde_json::from_str(body).map_err(|source| {
@@ -238,7 +253,7 @@ impl ResponseError {
 pub enum UploadError {
     /// The API URL is not a URL.
     #[error("invalid API URL: {0}")]
-    InvalidUrl(#[from] url::ParseError),
+    InvalidUrl(UrlParseError),
 
     /// The API URL does not use HTTP or HTTPS.
     #[error("the API URL must use http or https")]
@@ -260,28 +275,9 @@ pub enum UploadError {
     #[error("HTTP request failed: {0}")]
     Http(#[from] reqwest::Error),
 
-    /// The wiki answered with a non-success HTTP status.
-    #[error("the wiki API returned HTTP {status}: {body}")]
-    HttpStatus {
-        /// The status code.
-        status: reqwest::StatusCode,
-        /// The start of the response body.
-        body: String,
-    },
-
-    /// The wiki answered with something that is not JSON.
-    #[error("the wiki API answer is not JSON: {source}; body: {body}")]
-    Json {
-        /// The JSON parse error.
-        #[source]
-        source: serde_json::Error,
-        /// The start of the response body.
-        body: String,
-    },
-
-    /// The wiki returned an API error object.
+    /// The wiki API answered with an HTTP, JSON or API error.
     #[error(transparent)]
-    Api(#[from] ApiError),
+    ApiResponse(#[from] ApiResponseError),
 
     /// The upload was refused or produced warnings that were not ignored.
     #[error(transparent)]
@@ -322,6 +318,10 @@ pub enum UploadError {
         path: PathBuf,
     },
 
+    /// A chunk size does not fit this platform's address space.
+    #[error("chunk size {0} is too large for this platform")]
+    ChunkTooLarge(u64),
+
     /// A chunked upload returned a result that does not fit the protocol.
     #[error("unexpected chunk upload result: {result}")]
     UnexpectedChunkResult {
@@ -355,16 +355,6 @@ impl From<ApiUrlError> for UploadError {
             ApiUrlError::Parse(source) => Self::InvalidUrl(source),
             ApiUrlError::InvalidScheme => Self::InvalidScheme,
             ApiUrlError::MissingHost => Self::MissingHost,
-        }
-    }
-}
-
-impl From<ResponseError> for UploadError {
-    fn from(error: ResponseError) -> Self {
-        match error {
-            ResponseError::Json { source, body } => Self::Json { source, body },
-            ResponseError::HttpStatus { status, body } => Self::HttpStatus { status, body },
-            ResponseError::Api(error) => Self::Api(error),
         }
     }
 }

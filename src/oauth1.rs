@@ -4,6 +4,7 @@
 //! access token. Only request signing is implemented here; obtaining the
 //! tokens (the login handshake) is the caller's business.
 
+use crate::api_url::UrlParseError;
 use crate::param;
 use base64::Engine;
 use hmac::{Hmac, KeyInit, Mac};
@@ -26,7 +27,7 @@ static NONCE: AtomicU64 = AtomicU64::new(0);
 pub enum OAuthError {
     /// The URL passed to the signer could not be parsed.
     #[error("invalid URL for OAuth signing: {0}")]
-    InvalidUrl(#[from] url::ParseError),
+    InvalidUrl(#[from] UrlParseError),
 
     /// The URL has no host, so it cannot appear in an OAuth base string.
     #[error("the URL for OAuth signing has no host")]
@@ -75,6 +76,11 @@ impl OAuth1 {
     /// `params` are the request's query or form parameters. Pass an empty
     /// slice for a multipart request: OAuth 1.0a excludes multipart bodies
     /// from the signature, and MediaWiki follows that.
+    ///
+    /// # Errors
+    ///
+    /// Returns an [`OAuthError`] if `url` cannot be parsed or has no host, if
+    /// the system clock is before the Unix epoch, or if signing fails.
     pub fn authorization_header(
         &self,
         method: &str,
@@ -140,7 +146,7 @@ fn sign(
     consumer_secret: &str,
     token_secret: &str,
 ) -> Result<String, OAuthError> {
-    let parsed = Url::parse(url)?;
+    let parsed = Url::parse(url).map_err(UrlParseError::from)?;
     let base = base_string_uri(&parsed)?;
 
     let mut pairs: Vec<(String, String)> = parsed

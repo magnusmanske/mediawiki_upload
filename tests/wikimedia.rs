@@ -1,3 +1,5 @@
+//! Integration tests for the Wikimedia Commons API checks.
+
 #![cfg(feature = "wikimedia")]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 

@@ -1,6 +1,10 @@
+//! Integration tests for uploading through a mock Action API.
+
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use mediawiki_upload::{Credentials, FileName, UploadError, UploadRequest, Uploader};
+use mediawiki_upload::{
+    ApiResponseError, Credentials, FileName, UploadError, UploadRequest, Uploader,
+};
 use wiremock::matchers::{body_string_contains, header, header_exists, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -180,7 +184,7 @@ async fn blocking_warning_stops_the_upload_and_leaves_the_stash() {
     let error = uploader
         .upload_bytes(
             b"test bytes".to_vec(),
-            request().ignore_warnings(true).block_duplicates(),
+            request().ignore_warnings().block_duplicates(),
         )
         .await
         .expect_err("duplicate must be refused");
@@ -231,7 +235,7 @@ async fn cosmetic_warning_is_published_when_duplicates_are_blocked() {
     let result = uploader
         .upload_bytes(
             b"test bytes".to_vec(),
-            request().ignore_warnings(true).block_duplicates(),
+            request().ignore_warnings().block_duplicates(),
         )
         .await
         .expect("publish");
@@ -315,7 +319,7 @@ async fn chunked_upload_blocks_a_duplicate_at_commit_time() {
         .upload_bytes(
             TEST_FILE.to_vec(),
             request()
-                .ignore_warnings(true)
+                .ignore_warnings()
                 .block_duplicates()
                 .chunk_size(TEST_CHUNK_SIZE),
         )
@@ -371,7 +375,7 @@ async fn chunked_upload_publishes_a_cosmetic_warning() {
         .upload_bytes(
             TEST_FILE.to_vec(),
             request()
-                .ignore_warnings(true)
+                .ignore_warnings()
                 .block_duplicates()
                 .chunk_size(TEST_CHUNK_SIZE),
         )
@@ -453,7 +457,7 @@ async fn api_errors_are_returned_as_errors() {
         .expect_err("API error");
 
     match error {
-        UploadError::Api(error) => {
+        UploadError::ApiResponse(ApiResponseError::Api(error)) => {
             assert_eq!(error.code, "badtoken");
             assert_eq!(error.info.as_deref(), Some("Invalid CSRF token"));
         }
@@ -510,7 +514,7 @@ async fn ignoring_a_stashed_warning_requires_a_file_key() {
     let error = uploader
         .upload_bytes(
             b"test bytes".to_vec(),
-            request().ignore_warnings(true).block_duplicates(),
+            request().ignore_warnings().block_duplicates(),
         )
         .await
         .expect_err("missing file key");
@@ -549,7 +553,7 @@ async fn chunked_commit_falls_back_to_the_uploaded_file_key() {
         .upload_bytes(
             TEST_FILE.to_vec(),
             request()
-                .ignore_warnings(true)
+                .ignore_warnings()
                 .block_duplicates()
                 .chunk_size(TEST_CHUNK_SIZE),
         )

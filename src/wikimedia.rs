@@ -8,15 +8,14 @@
 //! The API implementation works anywhere. With the `toolforge-replicas`
 //! feature, the same checks can be made against the Toolforge wiki replicas.
 
-use crate::api_url::ApiUrlError;
-use crate::error::{ApiError, ResponseError};
+use crate::api_url::{ApiUrlError, UrlParseError};
+use crate::error::ApiResponseError;
 use crate::filename::FileName;
 use crate::uploader::COMMONS_API;
 use reqwest::{Client, Url};
 use serde_json::Value;
 use sha1::{Digest, Sha1 as Sha1Hasher};
-use std::fmt;
-use std::fmt::Write as _;
+use std::fmt::{self, Write as _};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 use thiserror::Error;
@@ -52,7 +51,7 @@ pub enum WikimediaError {
 
     /// The API URL is not a URL.
     #[error("invalid API URL: {0}")]
-    InvalidUrl(#[from] url::ParseError),
+    InvalidUrl(UrlParseError),
 
     /// The API URL does not use HTTP or HTTPS.
     #[error("the API URL must use http or https")]
@@ -66,28 +65,9 @@ pub enum WikimediaError {
     #[error("HTTP request failed: {0}")]
     Http(#[from] reqwest::Error),
 
-    /// The wiki answered with a non-success HTTP status.
-    #[error("the wiki API returned HTTP {status}: {body}")]
-    HttpStatus {
-        /// The status code.
-        status: reqwest::StatusCode,
-        /// The start of the response body.
-        body: String,
-    },
-
-    /// The wiki answered with something that is not JSON.
-    #[error("the wiki API answer is not JSON: {source}; body: {body}")]
-    Json {
-        /// The JSON parse error.
-        #[source]
-        source: serde_json::Error,
-        /// The start of the response body.
-        body: String,
-    },
-
-    /// The wiki returned an API error object.
+    /// The wiki API answered with an HTTP, JSON or API error.
     #[error(transparent)]
-    Api(#[from] ApiError),
+    ApiResponse(#[from] ApiResponseError),
 
     /// A local file could not be read.
     #[error("cannot read {path}: {source}")]
@@ -127,16 +107,6 @@ impl From<ApiUrlError> for WikimediaError {
     }
 }
 
-impl From<ResponseError> for WikimediaError {
-    fn from(error: ResponseError) -> Self {
-        match error {
-            ResponseError::Json { source, body } => Self::Json { source, body },
-            ResponseError::HttpStatus { status, body } => Self::HttpStatus { status, body },
-            ResponseError::Api(error) => Self::Api(error),
-        }
-    }
-}
-
 /// A SHA-1 digest, held as bytes so that it compares the same whether it came
 /// from the API (hex) or from a replica database (base36).
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -144,6 +114,11 @@ pub struct Sha1Hash([u8; SHA1_BYTES]);
 
 impl Sha1Hash {
     /// Parses the 40-character hexadecimal form MediaWiki's API returns.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`WikimediaError::InvalidSha1`] if the input is not 40
+    /// hexadecimal digits.
     pub fn from_hex(hex: &str) -> Result<Self, WikimediaError> {
         let text = hex.trim();
         if text.len() != SHA1_HEX_LEN {
@@ -164,6 +139,11 @@ impl Sha1Hash {
 
     /// Parses the base36 form MediaWiki stores in its `img_sha1` and
     /// `fa_sha1` database columns.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`WikimediaError::InvalidSha1`] if the input is not a base36
+    /// number that fits in 160 bits.
     pub fn from_base36(base36: &str) -> Result<Self, WikimediaError> {
         let text = base36.trim();
         if text.is_empty() || text.len() > SHA1_BASE36_LEN {
@@ -193,6 +173,7 @@ impl Sha1Hash {
     }
 
     /// The 40-character lowercase hexadecimal form.
+    #[must_use]
     pub fn to_hex(self) -> String {
         let mut text = String::with_capacity(SHA1_HEX_LEN);
         for byte in self.0 {
@@ -203,6 +184,7 @@ impl Sha1Hash {
 
     /// The lowercase base36 form MediaWiki uses in its database columns,
     /// zero padded to 31 digits as `FSFile::getSha1Base36()` does.
+    #[must_use]
     pub fn to_base36(self) -> String {
         const DIGITS: &[u8; 36] = b"0123456789abcdefghijklmnopqrstuvwxyz";
         let mut bytes = self.0;
@@ -257,6 +239,10 @@ pub struct FileFacts {
 }
 
 /// Computes size and SHA-1 for a file, reading it in bounded chunks.
+///
+/// # Errors
+///
+/// Returns [`WikimediaError::File`] if `path` cannot be read.
 pub async fn file_facts(path: impl AsRef<Path>) -> Result<FileFacts, WikimediaError> {
     let path = path.as_ref();
     let mut file = tokio::fs::File::open(path)
@@ -331,6 +317,7 @@ impl CommonsCheck {
     ///
     /// A name in the deletion log does not make this false; see
     /// [`Self::needs_review`].
+    #[must_use]
     pub fn is_free(&self) -> bool {
         !self.page_exists
             && self.existing_file.is_none()
@@ -339,6 +326,7 @@ impl CommonsCheck {
     }
 
     /// The target name holds exactly the candidate's contents.
+    #[must_use]
     pub fn same_as_existing(&self) -> bool {
         self.existing_file
             .as_ref()
@@ -346,12 +334,14 @@ impl CommonsCheck {
     }
 
     /// The candidate is not larger than the wiki's upload limit.
+    #[must_use]
     pub fn size_allowed(&self) -> bool {
         self.max_upload_size
             .is_none_or(|maximum| self.size <= maximum)
     }
 
     /// There is a reason to look at the warnings before uploading.
+    #[must_use]
     pub fn needs_review(&self) -> bool {
         self.was_deleted || !self.deleted_duplicates.is_empty()
     }
@@ -392,6 +382,10 @@ impl fmt::Debug for CommonsClient {
 
 impl CommonsClient {
     /// Creates a client for Wikimedia Commons.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`WikimediaError::Http`] if the HTTP client cannot be built.
     pub fn new(user_agent: impl AsRef<str>) -> Result<Self, WikimediaError> {
         let client = Client::builder()
             .user_agent(user_agent.as_ref())
@@ -403,6 +397,11 @@ impl CommonsClient {
     }
 
     /// Creates a client around an existing HTTP client, for Wikimedia Commons.
+    ///
+    /// # Errors
+    ///
+    /// This cannot currently fail; the `Result` matches
+    /// [`Self::with_client_and_url`].
     pub fn with_client(client: Client) -> Result<Self, WikimediaError> {
         Self::with_client_and_url(client, COMMONS_API)
     }
@@ -411,6 +410,12 @@ impl CommonsClient {
     ///
     /// This is mainly useful for tests and non-Wikimedia installations that
     /// still want the Commons-shaped queries.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`WikimediaError::InvalidUrl`], [`WikimediaError::InvalidScheme`]
+    /// or [`WikimediaError::MissingHost`] if `api_url` is not a usable
+    /// HTTP(S) URL.
     pub fn with_client_and_url(
         client: Client,
         api_url: impl AsRef<str>,
@@ -425,6 +430,11 @@ impl CommonsClient {
     }
 
     /// The page for `filename`, with its current file if there is one.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`WikimediaError`] if the request fails or the API answer has
+    /// an unexpected shape.
     pub async fn file_page(&self, filename: &FileName) -> Result<FilePage, WikimediaError> {
         let title = file_title(filename);
         let answer = self
@@ -460,6 +470,11 @@ impl CommonsClient {
     }
 
     /// Current files with the same SHA-1, under any name.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`WikimediaError`] if the request fails or the API answer has
+    /// an unexpected shape.
     pub async fn files_with_sha1(&self, sha1: Sha1Hash) -> Result<Vec<FileInfo>, WikimediaError> {
         let hex = sha1.to_hex();
         let answer = self
@@ -475,6 +490,11 @@ impl CommonsClient {
     }
 
     /// Deleted files with the same SHA-1, under any name.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`WikimediaError`] if the request fails or the API answer has
+    /// an unexpected shape.
     pub async fn deleted_files_with_sha1(
         &self,
         sha1: Sha1Hash,
@@ -493,6 +513,11 @@ impl CommonsClient {
     }
 
     /// Whether the target name appears in the deletion log.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`WikimediaError`] if the request fails or the API answer has
+    /// an unexpected shape.
     pub async fn was_deleted(&self, filename: &FileName) -> Result<bool, WikimediaError> {
         let title = file_title(filename);
         let answer = self
@@ -518,6 +543,11 @@ impl CommonsClient {
     }
 
     /// The wiki's upload-size and chunk-size limits.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`WikimediaError`] if the request fails or the API reports an
+    /// error.
     pub async fn site_info(&self) -> Result<CommonsSiteInfo, WikimediaError> {
         let answer = self
             .get(&[
@@ -535,6 +565,11 @@ impl CommonsClient {
     }
 
     /// Runs the checks a transfer tool needs before uploading `filename`.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`WikimediaError`] if any request fails or an API answer has
+    /// an unexpected shape.
     pub async fn check(
         &self,
         filename: &FileName,
@@ -567,7 +602,7 @@ impl CommonsClient {
             .await?;
         let status = response.status();
         let body = response.text().await?;
-        Ok(ResponseError::parse(status, &body)?)
+        Ok(ApiResponseError::parse(status, &body)?)
     }
 }
 
@@ -600,7 +635,7 @@ fn parse_file_info(value: &Value, fallback_name: &str) -> Result<FileInfo, Wikim
             value
                 .get("title")
                 .and_then(Value::as_str)
-                .map(|title| title.trim_start_matches("File:"))
+                .map(|title| title.strip_prefix("File:").unwrap_or(title))
         })
         .unwrap_or(fallback_name)
         .to_string();
@@ -686,14 +721,15 @@ mod tests {
         let items = serde_json::json!([
             {"name": "Named.jpg", "size": 1, "sha1": HEX},
             {"title": "File:Titled.jpg", "size": 2, "sha1": HEX},
-            {"size": 3, "sha1": HEX}
+            {"title": "File:File:Nested.jpg", "size": 3, "sha1": HEX},
+            {"size": 4, "sha1": HEX}
         ]);
         let names: Vec<String> = file_list(Some(&items))
             .expect("file list")
             .into_iter()
             .map(|file| file.name)
             .collect();
-        assert_eq!(names, ["Named.jpg", "Titled.jpg", ""]);
+        assert_eq!(names, ["Named.jpg", "Titled.jpg", "File:Nested.jpg", ""]);
     }
 
     #[test]

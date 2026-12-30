@@ -1,5 +1,6 @@
 //! File names in the form MediaWiki stores them.
 
+use crate::api_url::UrlParseError;
 use std::fmt;
 use std::str::FromStr;
 use thiserror::Error;
@@ -19,6 +20,7 @@ const FORBIDDEN_CHARACTERS: [char; 8] = ['#', '<', '>', '[', ']', '|', '{', '}']
 /// A `FileName` is never empty, never carries a `File:` or `Image:` prefix,
 /// uses underscores rather than spaces, and starts with an upper-case letter.
 /// Constructing one therefore settles those questions before an upload.
+#[must_use]
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct FileName(String);
 
@@ -44,7 +46,7 @@ pub enum FileNameError {
 
     /// The URL could not be parsed.
     #[error("invalid URL: {0}")]
-    Url(#[from] url::ParseError),
+    Url(#[from] UrlParseError),
 }
 
 impl FileName {
@@ -53,6 +55,12 @@ impl FileName {
     /// This is the normalization PHP tools did with
     /// `ucfirst(str_replace(' ', '_', $name))`, plus stripping a leading
     /// `File:`/`Image:` prefix, which callers sometimes include by mistake.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`FileNameError::Empty`] for a name without a file name part,
+    /// [`FileNameError::ForbiddenCharacter`] for a character MediaWiki forbids
+    /// in titles, and [`FileNameError::TooLong`] beyond the 240-byte limit.
     pub fn new(name: &str) -> Result<Self, FileNameError> {
         let name = name.trim();
         let name = strip_prefix_ci(name, "File:")
@@ -84,8 +92,14 @@ impl FileName {
     /// Query strings and fragments are ignored, and percent-encoding is
     /// decoded, so `https://example.org/a/My%20Photo.jpg?x=1` yields
     /// `My_Photo.jpg`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`FileNameError::Url`] if `url` is not a URL,
+    /// [`FileNameError::NoFileName`] if its path has no segment, or any error
+    /// from [`Self::new`] for the derived name.
     pub fn from_url(url: &str) -> Result<Self, FileNameError> {
-        let url = Url::parse(url)?;
+        let url = Url::parse(url).map_err(UrlParseError::from)?;
         let segment = url
             .path_segments()
             .and_then(|mut segments| segments.rfind(|segment| !segment.is_empty()))

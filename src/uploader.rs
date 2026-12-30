@@ -1,7 +1,7 @@
 //! Uploading a file to a MediaWiki wiki.
 
 use crate::credentials::Credentials;
-use crate::error::{ApiError, UploadError, UploadFailure, snippet};
+use crate::error::{ResponseError, UploadError, UploadFailure};
 use crate::filename::FileName;
 use reqwest::header::AUTHORIZATION;
 use reqwest::multipart::{Form, Part};
@@ -460,32 +460,7 @@ impl Uploader {
         let response = builder.send().await?;
         let status = response.status();
         let body = response.text().await?;
-        let value: Value = match serde_json::from_str(&body) {
-            Ok(value) => value,
-            Err(source) => {
-                return if status.is_success() {
-                    Err(UploadError::Json {
-                        source,
-                        body: snippet(&body),
-                    })
-                } else {
-                    Err(UploadError::HttpStatus {
-                        status,
-                        body: snippet(&body),
-                    })
-                };
-            }
-        };
-        if let Some(error) = ApiError::from_response(&value) {
-            return Err(UploadError::Api(error));
-        }
-        if !status.is_success() {
-            return Err(UploadError::HttpStatus {
-                status,
-                body: snippet(&body),
-            });
-        }
-        Ok(value)
+        Ok(ResponseError::parse(status, &body)?)
     }
 }
 

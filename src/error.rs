@@ -183,6 +183,49 @@ pub(crate) fn snippet(body: &str) -> String {
     text
 }
 
+/// A failed Action API response, classified before conversion to a public
+/// error type.
+pub(crate) enum ResponseError {
+    Json {
+        source: serde_json::Error,
+        body: String,
+    },
+    HttpStatus {
+        status: reqwest::StatusCode,
+        body: String,
+    },
+    Api(ApiError),
+}
+
+impl ResponseError {
+    /// Parses a response body and checks it against its HTTP status.
+    pub(crate) fn parse(status: reqwest::StatusCode, body: &str) -> Result<Value, Self> {
+        let value: Value = serde_json::from_str(body).map_err(|source| {
+            if status.is_success() {
+                Self::Json {
+                    source,
+                    body: snippet(body),
+                }
+            } else {
+                Self::HttpStatus {
+                    status,
+                    body: snippet(body),
+                }
+            }
+        })?;
+        if let Some(error) = ApiError::from_response(&value) {
+            return Err(Self::Api(error));
+        }
+        if !status.is_success() {
+            return Err(Self::HttpStatus {
+                status,
+                body: snippet(body),
+            });
+        }
+        Ok(value)
+    }
+}
+
 /// Anything that can go wrong while uploading a file.
 #[derive(Debug, Error)]
 #[non_exhaustive]
@@ -298,6 +341,16 @@ pub enum UploadError {
         /// The malformed value.
         value: Value,
     },
+}
+
+impl From<ResponseError> for UploadError {
+    fn from(error: ResponseError) -> Self {
+        match error {
+            ResponseError::Json { source, body } => Self::Json { source, body },
+            ResponseError::HttpStatus { status, body } => Self::HttpStatus { status, body },
+            ResponseError::Api(error) => Self::Api(error),
+        }
+    }
 }
 
 #[cfg(test)]

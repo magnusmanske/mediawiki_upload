@@ -8,7 +8,7 @@
 //! The API implementation works anywhere. With the `toolforge-replicas`
 //! feature, the same checks can be made against the Toolforge wiki replicas.
 
-use crate::error::{ApiError, snippet};
+use crate::error::{ApiError, ResponseError};
 use crate::filename::FileName;
 use crate::uploader::COMMONS_API;
 use reqwest::{Client, Url};
@@ -102,6 +102,16 @@ pub enum WikimediaError {
     #[cfg(feature = "toolforge-replicas")]
     #[error("the Toolforge replica query failed: {0}")]
     Database(#[from] toolforge::pool::mysql_async::Error),
+}
+
+impl From<ResponseError> for WikimediaError {
+    fn from(error: ResponseError) -> Self {
+        match error {
+            ResponseError::Json { source, body } => Self::Json { source, body },
+            ResponseError::HttpStatus { status, body } => Self::HttpStatus { status, body },
+            ResponseError::Api(error) => Self::Api(error),
+        }
+    }
 }
 
 /// A SHA-1 digest, held as bytes so that it compares the same whether it came
@@ -549,32 +559,7 @@ impl CommonsClient {
             .await?;
         let status = response.status();
         let body = response.text().await?;
-        let value: Value = match serde_json::from_str(&body) {
-            Ok(value) => value,
-            Err(source) => {
-                return if status.is_success() {
-                    Err(WikimediaError::Json {
-                        source,
-                        body: snippet(&body),
-                    })
-                } else {
-                    Err(WikimediaError::HttpStatus {
-                        status,
-                        body: snippet(&body),
-                    })
-                };
-            }
-        };
-        if let Some(error) = ApiError::from_response(&value) {
-            return Err(WikimediaError::Api(error));
-        }
-        if !status.is_success() {
-            return Err(WikimediaError::HttpStatus {
-                status,
-                body: snippet(&body),
-            });
-        }
-        Ok(value)
+        Ok(ResponseError::parse(status, &body)?)
     }
 }
 

@@ -166,6 +166,27 @@ async fn malformed_imageinfo_is_an_error() {
     assert!(matches!(error, WikimediaError::Unexpected { .. }));
 }
 
+#[tokio::test]
+async fn malformed_deletion_log_is_an_error() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/w/api.php"))
+        .and(query_param("list", "logevents"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "query": {"logevents": "not-an-array"}
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let filename = FileName::new("Example.jpg").expect("name");
+    let error = client(&server)
+        .was_deleted(&filename)
+        .await
+        .expect_err("malformed logevents");
+    assert!(matches!(error, WikimediaError::Unexpected { .. }));
+}
+
 #[test]
 fn bytes_facts_are_hex_sha1() {
     let facts = bytes_facts(b"test bytes");

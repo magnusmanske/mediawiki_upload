@@ -490,10 +490,13 @@ impl CommonsClient {
                 ("lelimit", "1"),
             ])
             .await?;
-        Ok(answer
-            .pointer("/query/logevents")
-            .and_then(Value::as_array)
-            .is_some_and(|events| !events.is_empty()))
+        let events = match answer.pointer("/query/logevents") {
+            None | Some(Value::Null) => return Ok(false),
+            Some(events) => events
+                .as_array()
+                .ok_or_else(|| unexpected("logevents is not an array"))?,
+        };
+        Ok(!events.is_empty())
     }
 
     /// The wiki's upload-size and chunk-size limits.

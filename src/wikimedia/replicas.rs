@@ -13,7 +13,7 @@
 //! they reveal no more than the public API. Other visibility rules are still
 //! not applied; use the API when exact user-facing semantics matter.
 
-use super::{CommonsCheck, FileFacts, FileInfo, Sha1Hash, WikimediaError};
+use super::{CommonsCheck, FileFacts, FileInfo, Sha1Hash, WikimediaError, unexpected};
 use crate::filename::FileName;
 use toolforge::pool::mysql_async::{Row, prelude::Queryable};
 use toolforge::pool::{ANALYTICS_CLUSTER, WikiPool};
@@ -83,20 +83,14 @@ impl CommonsReplicas {
             "SELECT img_name, img_size, img_sha1 FROM image WHERE img_sha1=? LIMIT {MAX_RESULTS}"
         );
         let duplicate_rows: Vec<Row> = conn.exec(duplicate_sql, (base36.as_str(),)).await?;
-        let duplicates = duplicate_rows
-            .iter()
-            .map(file_info_from_row)
-            .collect::<Result<Vec<_>, _>>()?;
+        let duplicates = file_infos(&duplicate_rows)?;
 
         let deleted_sql = format!(
             "SELECT fa_name, fa_size, fa_sha1 FROM filearchive \
              WHERE fa_sha1=? AND fa_deleted=0 LIMIT {MAX_RESULTS}"
         );
         let deleted_rows: Vec<Row> = conn.exec(deleted_sql, (base36.as_str(),)).await?;
-        let deleted_duplicates = deleted_rows
-            .iter()
-            .map(file_info_from_row)
-            .collect::<Result<Vec<_>, _>>()?;
+        let deleted_duplicates = file_infos(&deleted_rows)?;
 
         let log_rows: Vec<Row> = conn
             .exec(
@@ -120,6 +114,10 @@ impl CommonsReplicas {
     }
 }
 
+fn file_infos(rows: &[Row]) -> Result<Vec<FileInfo>, WikimediaError> {
+    rows.iter().map(file_info_from_row).collect()
+}
+
 fn file_info_from_row(row: &Row) -> Result<FileInfo, WikimediaError> {
     let name = row
         .get::<String, _>(0)
@@ -141,12 +139,6 @@ fn file_info(name: String, size: u64, sha1: &str) -> Result<FileInfo, WikimediaE
         mime: None,
         url: None,
     })
-}
-
-fn unexpected(message: &str) -> WikimediaError {
-    WikimediaError::Unexpected {
-        message: message.to_string(),
-    }
 }
 
 #[cfg(test)]

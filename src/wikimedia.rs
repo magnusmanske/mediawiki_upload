@@ -242,10 +242,7 @@ pub async fn file_facts(path: impl AsRef<Path>) -> Result<FileFacts, WikimediaEr
     let path = path.as_ref();
     let mut file = tokio::fs::File::open(path)
         .await
-        .map_err(|source| WikimediaError::File {
-            path: path.to_path_buf(),
-            source,
-        })?;
+        .map_err(|source| file_error(path, source))?;
     let mut hasher = Sha1Hasher::new();
     let mut size = 0u64;
     let mut buffer = vec![0u8; 64 * 1024];
@@ -253,10 +250,7 @@ pub async fn file_facts(path: impl AsRef<Path>) -> Result<FileFacts, WikimediaEr
         let read = file
             .read(&mut buffer)
             .await
-            .map_err(|source| WikimediaError::File {
-                path: path.to_path_buf(),
-                source,
-            })?;
+            .map_err(|source| file_error(path, source))?;
         if read == 0 {
             break;
         }
@@ -440,16 +434,14 @@ impl CommonsClient {
                 file: None,
             });
         };
-        let file = match page.get("imageinfo") {
-            None | Some(Value::Null) => None,
-            Some(imageinfo) => {
-                let info = imageinfo
-                    .as_array()
-                    .ok_or_else(|| unexpected("imageinfo is not an array"))?;
-                info.first()
-                    .map(|info| parse_file_info(info, filename.as_str()))
-                    .transpose()?
-            }
+        let file = match page.get("imageinfo").filter(|value| !value.is_null()) {
+            None => None,
+            Some(imageinfo) => imageinfo
+                .as_array()
+                .ok_or_else(|| unexpected("imageinfo is not an array"))?
+                .first()
+                .map(|info| parse_file_info(info, filename.as_str()))
+                .transpose()?,
         };
         Ok(FilePage { exists: true, file })
     }
@@ -500,12 +492,15 @@ impl CommonsClient {
                 ("lelimit", "1"),
             ])
             .await?;
-        let events = match answer.pointer("/query/logevents") {
-            None | Some(Value::Null) => return Ok(false),
-            Some(events) => events
-                .as_array()
-                .ok_or_else(|| unexpected("logevents is not an array"))?,
+        let Some(events) = answer
+            .pointer("/query/logevents")
+            .filter(|value| !value.is_null())
+        else {
+            return Ok(false);
         };
+        let events = events
+            .as_array()
+            .ok_or_else(|| unexpected("logevents is not an array"))?;
         Ok(!events.is_empty())
     }
 
@@ -615,6 +610,13 @@ fn as_u64(value: Option<&Value>) -> Option<u64> {
 fn unexpected(message: &str) -> WikimediaError {
     WikimediaError::Unexpected {
         message: message.to_string(),
+    }
+}
+
+fn file_error(path: &Path, source: std::io::Error) -> WikimediaError {
+    WikimediaError::File {
+        path: path.to_path_buf(),
+        source,
     }
 }
 

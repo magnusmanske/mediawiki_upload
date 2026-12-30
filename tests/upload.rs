@@ -461,6 +461,110 @@ async fn api_errors_are_returned_as_errors() {
     }
 }
 
+#[tokio::test]
+async fn cosmetic_warning_without_ignore_warnings_is_not_published() {
+    let server = MockServer::start().await;
+    mount_token(&server).await;
+    Mock::given(method("POST"))
+        .and(path("/w/api.php"))
+        .and(body_string_contains("name=\"filename\""))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "upload": {
+                "result": "Warning",
+                "warnings": {"was-deleted": "Example_image.jpg"},
+                "filekey": "stash-key"
+            }
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let uploader = uploader(&server, Credentials::bearer("bearer-token"));
+    let error = uploader
+        .upload_bytes(b"test bytes".to_vec(), request().block_duplicates())
+        .await
+        .expect_err("warnings must be reported");
+    assert!(matches!(error, UploadError::Upload(_)));
+    let bodies = bodies(server.received_requests().await.unwrap_or_default());
+    assert!(!bodies.iter().any(|body| body.contains("filekey=stash-key")));
+}
+
+#[tokio::test]
+async fn ignoring_a_stashed_warning_requires_a_file_key() {
+    let server = MockServer::start().await;
+    mount_token(&server).await;
+    Mock::given(method("POST"))
+        .and(path("/w/api.php"))
+        .and(body_string_contains("name=\"filename\""))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "upload": {
+                "result": "Warning",
+                "warnings": {"was-deleted": "Example_image.jpg"}
+            }
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let uploader = uploader(&server, Credentials::bearer("bearer-token"));
+    let error = uploader
+        .upload_bytes(
+            b"test bytes".to_vec(),
+            request().ignore_warnings(true).block_duplicates(),
+        )
+        .await
+        .expect_err("missing file key");
+    assert!(matches!(error, UploadError::MissingFileKey));
+}
+
+#[tokio::test]
+async fn chunked_commit_falls_back_to_the_uploaded_file_key() {
+    let server = MockServer::start().await;
+    mount_token(&server).await;
+    mount_chunks(&server).await;
+    Mock::given(method("POST"))
+        .and(path("/w/api.php"))
+        .and(body_string_contains("comment="))
+        .respond_with(|request: &wiremock::Request| {
+            let body = String::from_utf8_lossy(&request.body);
+            if body.contains("ignorewarnings=1") {
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                    "upload": {"result": "Success", "filename": "Example_image.jpg"}
+                }))
+            } else {
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                    "upload": {
+                        "result": "Warning",
+                        "warnings": {"was-deleted": "Example_image.jpg"}
+                    }
+                }))
+            }
+        })
+        .expect(2)
+        .mount(&server)
+        .await;
+
+    let uploader = uploader(&server, Credentials::bearer("bearer-token"));
+    let result = uploader
+        .upload_bytes(
+            TEST_FILE.to_vec(),
+            request()
+                .ignore_warnings(true)
+                .block_duplicates()
+                .chunk_size(TEST_CHUNK_SIZE),
+        )
+        .await
+        .expect("publish");
+
+    assert_eq!(result.filename, "Example_image.jpg");
+    let bodies = bodies(server.received_requests().await.unwrap_or_default());
+    assert!(bodies.iter().any(|body| {
+        body.contains("comment=")
+            && body.contains("filekey=stash-key")
+            && body.contains("ignorewarnings=1")
+    }));
+}
+
 #[test]
 fn rejects_non_http_api_urls() {
     let result = Uploader::new("file:///w/api.php", "test/1.0", Credentials::None);

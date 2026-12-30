@@ -430,11 +430,17 @@ impl CommonsClient {
                 file: None,
             });
         };
-        let file = page
-            .get("imageinfo")
-            .and_then(Value::as_array)
-            .and_then(|info| info.first())
-            .and_then(|info| parse_file_info(info, filename.as_str()));
+        let file = match page.get("imageinfo") {
+            None | Some(Value::Null) => None,
+            Some(imageinfo) => {
+                let info = imageinfo
+                    .as_array()
+                    .ok_or_else(|| unexpected("imageinfo is not an array"))?;
+                info.first()
+                    .map(|info| parse_file_info(info, filename.as_str()))
+                    .transpose()?
+            }
+        };
         Ok(FilePage { exists: true, file })
     }
 
@@ -450,7 +456,7 @@ impl CommonsClient {
                 ("ailimit", MAX_RESULTS),
             ])
             .await?;
-        Ok(file_list(answer.pointer("/query/allimages")))
+        file_list(answer.pointer("/query/allimages"))
     }
 
     /// Deleted files with the same SHA-1, under any name.
@@ -468,7 +474,7 @@ impl CommonsClient {
                 ("falimit", MAX_RESULTS),
             ])
             .await?;
-        Ok(file_list(answer.pointer("/query/filearchive")))
+        file_list(answer.pointer("/query/filearchive"))
     }
 
     /// Whether the target name appears in the deletion log.
@@ -569,22 +575,24 @@ impl CommonsClient {
     }
 }
 
-fn file_list(value: Option<&Value>) -> Vec<FileInfo> {
-    let Some(items) = value.and_then(Value::as_array) else {
-        return Vec::new();
+fn file_list(value: Option<&Value>) -> Result<Vec<FileInfo>, WikimediaError> {
+    let Some(value) = value.filter(|value| !value.is_null()) else {
+        return Ok(Vec::new());
     };
-    items
-        .iter()
-        .filter_map(|item| parse_file_info(item, ""))
-        .collect()
+    let items = value
+        .as_array()
+        .ok_or_else(|| unexpected("file list is not an array"))?;
+    items.iter().map(|item| parse_file_info(item, "")).collect()
 }
 
-fn parse_file_info(value: &Value, fallback_name: &str) -> Option<FileInfo> {
-    let size = as_u64(value.get("size"))?;
+fn parse_file_info(value: &Value, fallback_name: &str) -> Result<FileInfo, WikimediaError> {
+    let size =
+        as_u64(value.get("size")).ok_or_else(|| unexpected("missing or invalid file size"))?;
     let sha1 = value
         .get("sha1")
         .and_then(Value::as_str)
-        .and_then(|sha1| Sha1Hash::from_hex(sha1).ok())?;
+        .ok_or_else(|| unexpected("missing SHA-1"))?;
+    let sha1 = Sha1Hash::from_hex(sha1)?;
     let name = value
         .get("name")
         .and_then(Value::as_str)
@@ -596,7 +604,7 @@ fn parse_file_info(value: &Value, fallback_name: &str) -> Option<FileInfo> {
         })
         .unwrap_or(fallback_name)
         .to_string();
-    Some(FileInfo {
+    Ok(FileInfo {
         name,
         size,
         sha1,
@@ -613,6 +621,12 @@ fn as_u64(value: Option<&Value>) -> Option<u64> {
         Value::Number(number) => number.as_u64(),
         Value::String(text) => text.parse().ok(),
         _ => None,
+    }
+}
+
+fn unexpected(message: &str) -> WikimediaError {
+    WikimediaError::Unexpected {
+        message: message.to_string(),
     }
 }
 
@@ -666,10 +680,33 @@ mod tests {
             {"size": 3, "sha1": HEX}
         ]);
         let names: Vec<String> = file_list(Some(&items))
+            .expect("file list")
             .into_iter()
             .map(|file| file.name)
             .collect();
         assert_eq!(names, ["Named.jpg", "Titled.jpg", ""]);
+    }
+
+    #[test]
+    fn file_list_reports_malformed_entries() {
+        assert!(matches!(
+            file_list(Some(&serde_json::json!([{"name": "Broken.jpg"}]))),
+            Err(WikimediaError::Unexpected { .. })
+        ));
+        assert!(matches!(
+            file_list(Some(&serde_json::json!([{"size": 1, "sha1": "bad"}]))),
+            Err(WikimediaError::InvalidSha1(_))
+        ));
+        assert!(matches!(
+            file_list(Some(&serde_json::json!({}))),
+            Err(WikimediaError::Unexpected { .. })
+        ));
+        assert!(file_list(None).expect("empty list").is_empty());
+        assert!(
+            file_list(Some(&Value::Null))
+                .expect("empty list")
+                .is_empty()
+        );
     }
 
     #[test]

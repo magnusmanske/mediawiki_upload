@@ -2,7 +2,9 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use mediawiki_upload::FileName;
-use mediawiki_upload::wikimedia::{CommonsClient, FileFacts, Sha1Hash, bytes_facts};
+use mediawiki_upload::wikimedia::{
+    CommonsClient, FileFacts, Sha1Hash, WikimediaError, bytes_facts,
+};
 use wiremock::matchers::{method, path, query_param};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -136,6 +138,32 @@ async fn reports_api_errors() {
         .await
         .expect_err("API error");
     assert!(error.to_string().contains("invalidsha1hash"));
+}
+
+#[tokio::test]
+async fn malformed_imageinfo_is_an_error() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/w/api.php"))
+        .and(query_param("titles", "File:Example.jpg"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "query": {
+                "pages": [{
+                    "title": "File:Example.jpg",
+                    "imageinfo": [{"mime": "image/jpeg"}]
+                }]
+            }
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let filename = FileName::new("Example.jpg").expect("name");
+    let error = client(&server)
+        .file_page(&filename)
+        .await
+        .expect_err("malformed imageinfo");
+    assert!(matches!(error, WikimediaError::Unexpected { .. }));
 }
 
 #[test]

@@ -493,6 +493,29 @@ mod tests {
     }
 
     #[test]
+    fn known_warnings_handle_empty_lists_and_other_values() {
+        let failure = failure(json!({
+            "filetype-banned": [],
+            "large-file": 12345,
+            "exists": {"filename": "Other.jpg"}
+        }));
+        let text = failure.to_string();
+        assert!(text.contains("this file type is not allowed on the wiki"));
+        assert!(text.contains("the file is larger than the wiki allows \"12345\""));
+        assert!(
+            text.contains(
+                "a different file already uses the name \"{\"filename\":\"Other.jpg\"}\""
+            )
+        );
+    }
+
+    #[test]
+    fn missing_host_url_errors_convert() {
+        let error: UploadError = ApiUrlError::MissingHost.into();
+        assert!(matches!(error, UploadError::MissingHost));
+    }
+
+    #[test]
     fn snippet_truncates_long_bodies() {
         assert_eq!(snippet("short"), "short");
         let exact = "x".repeat(500);

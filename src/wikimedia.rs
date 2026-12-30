@@ -952,4 +952,39 @@ mod tests {
         let commons = CommonsClient::with_client(client).expect("commons client");
         assert_eq!(commons.api_url().as_str(), crate::COMMONS_API);
     }
+
+    #[test]
+    fn commons_client_debug_and_default_url() {
+        let client = CommonsClient::new("mediawiki_upload-test/1.0").expect("client");
+        assert_eq!(client.api_url().as_str(), crate::COMMONS_API);
+        let debug = format!("{client:?}");
+        assert!(debug.contains("CommonsClient"));
+        assert!(debug.contains("api_url"));
+    }
+
+    #[test]
+    fn missing_host_url_errors_convert() {
+        let error: WikimediaError = ApiUrlError::MissingHost.into();
+        assert!(matches!(error, WikimediaError::MissingHost));
+    }
+
+    #[test]
+    fn as_u64_handles_non_numeric_values() {
+        assert_eq!(as_u64(None), None);
+        assert_eq!(as_u64(Some(&serde_json::json!(null))), None);
+        assert_eq!(as_u64(Some(&serde_json::json!(true))), None);
+        assert_eq!(as_u64(Some(&serde_json::json!([1]))), None);
+        assert_eq!(as_u64(Some(&serde_json::json!({}))), None);
+        assert_eq!(as_u64(Some(&serde_json::json!(12))), Some(12));
+        assert_eq!(as_u64(Some(&serde_json::json!("12"))), Some(12));
+        assert_eq!(as_u64(Some(&serde_json::json!("x"))), None);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn file_facts_reports_read_errors() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let error = file_facts(dir.path()).await.expect_err("directory read");
+        assert!(matches!(error, WikimediaError::File { .. }));
+    }
 }

@@ -30,10 +30,17 @@ pub(crate) fn parse(url: &str) -> Result<Url, ApiUrlError> {
     if !matches!(url.scheme(), "http" | "https") {
         return Err(ApiUrlError::InvalidScheme);
     }
+    ensure_host(&url)?;
+    Ok(url)
+}
+
+/// Checks that the URL has a host. The parser already requires one for HTTP
+/// and HTTPS URLs, so this guards the invariant in one place.
+fn ensure_host(url: &Url) -> Result<(), ApiUrlError> {
     if url.host_str().is_none() {
         return Err(ApiUrlError::MissingHost);
     }
-    Ok(url)
+    Ok(())
 }
 
 #[cfg(test)]
@@ -65,6 +72,12 @@ mod tests {
             url.as_str(),
             "https://example.org:8443/w/api.php?action=query"
         );
+    }
+
+    #[test]
+    fn rejects_urls_without_host() {
+        let url = Url::parse("mailto:user@example.org").expect("URL");
+        assert_eq!(ensure_host(&url).unwrap_err(), ApiUrlError::MissingHost);
     }
 
     #[test]

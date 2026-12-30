@@ -25,6 +25,13 @@ const TABLES: &[&str] = &["page", "image", "logging", "filearchive"];
 /// How many duplicate entries to return.
 const MAX_RESULTS: usize = 50;
 
+const PAGE_SQL: &str =
+    "SELECT page_title FROM page WHERE page_namespace=6 AND page_title=? LIMIT 1";
+const EXISTING_SQL: &str =
+    "SELECT img_name, img_size, img_sha1 FROM image WHERE img_name=? LIMIT 1";
+const LOGGING_SQL: &str = "SELECT 1 FROM logging WHERE log_type='delete' AND log_action='delete' \
+     AND log_namespace=6 AND log_title=? AND log_deleted=0 LIMIT 1";
+
 /// Commons checks through the Toolforge wiki replicas.
 ///
 /// Constructing this loads the Toolforge credentials and builds a replica
@@ -74,54 +81,62 @@ impl CommonsReplicas {
         let name = filename.as_str();
         let base36 = facts.sha1.to_base36();
 
-        let page_rows: Vec<Row> = conn
-            .exec(
-                "SELECT page_title FROM page WHERE page_namespace=6 AND page_title=? LIMIT 1",
-                (name,),
-            )
-            .await?;
+        let page_rows: Vec<Row> = conn.exec(PAGE_SQL, (name,)).await?;
         let page_exists = !page_rows.is_empty();
 
-        let existing_rows: Vec<Row> = conn
-            .exec(
-                "SELECT img_name, img_size, img_sha1 FROM image WHERE img_name=? LIMIT 1",
-                (name,),
-            )
-            .await?;
+        let existing_rows: Vec<Row> = conn.exec(EXISTING_SQL, (name,)).await?;
         let existing_file = existing_rows.first().map(file_info_from_row).transpose()?;
 
-        let duplicate_sql = format!(
-            "SELECT img_name, img_size, img_sha1 FROM image WHERE img_sha1=? LIMIT {MAX_RESULTS}"
-        );
-        let duplicate_rows: Vec<Row> = conn.exec(duplicate_sql, (base36.as_str(),)).await?;
+        let duplicate_query = duplicate_query();
+        let duplicate_rows: Vec<Row> = conn.exec(duplicate_query, (base36.as_str(),)).await?;
         let duplicates = file_infos(&duplicate_rows)?;
 
-        let deleted_sql = format!(
-            "SELECT fa_name, fa_size, fa_sha1 FROM filearchive \
-             WHERE fa_sha1=? AND fa_deleted=0 LIMIT {MAX_RESULTS}"
-        );
-        let deleted_rows: Vec<Row> = conn.exec(deleted_sql, (base36.as_str(),)).await?;
+        let deleted_query = deleted_query();
+        let deleted_rows: Vec<Row> = conn.exec(deleted_query, (base36.as_str(),)).await?;
         let deleted_duplicates = file_infos(&deleted_rows)?;
 
-        let log_rows: Vec<Row> = conn
-            .exec(
-                "SELECT 1 FROM logging WHERE log_type='delete' AND log_action='delete' \
-                 AND log_namespace=6 AND log_title=? AND log_deleted=0 LIMIT 1",
-                (name,),
-            )
-            .await?;
+        let log_rows: Vec<Row> = conn.exec(LOGGING_SQL, (name,)).await?;
         let was_deleted = !log_rows.is_empty();
 
-        Ok(CommonsCheck {
+        Ok(assemble_check(
             page_exists,
             existing_file,
             duplicates,
             deleted_duplicates,
             was_deleted,
-            max_upload_size: None,
-            size: facts.size,
-            sha1: facts.sha1,
-        })
+            facts,
+        ))
+    }
+}
+
+fn duplicate_query() -> String {
+    format!("SELECT img_name, img_size, img_sha1 FROM image WHERE img_sha1=? LIMIT {MAX_RESULTS}")
+}
+
+fn deleted_query() -> String {
+    format!(
+        "SELECT fa_name, fa_size, fa_sha1 FROM filearchive \
+         WHERE fa_sha1=? AND fa_deleted=0 LIMIT {MAX_RESULTS}"
+    )
+}
+
+fn assemble_check(
+    page_exists: bool,
+    existing_file: Option<FileInfo>,
+    duplicates: Vec<FileInfo>,
+    deleted_duplicates: Vec<FileInfo>,
+    was_deleted: bool,
+    facts: &FileFacts,
+) -> CommonsCheck {
+    CommonsCheck {
+        page_exists,
+        existing_file,
+        duplicates,
+        deleted_duplicates,
+        was_deleted,
+        max_upload_size: None,
+        size: facts.size,
+        sha1: facts.sha1,
     }
 }
 
@@ -130,15 +145,17 @@ fn file_infos(rows: &[Row]) -> Result<Vec<FileInfo>, WikimediaError> {
 }
 
 fn file_info_from_row(row: &Row) -> Result<FileInfo, WikimediaError> {
-    let name = row
-        .get::<String, _>(0)
-        .ok_or_else(|| unexpected("missing file name"))?;
-    let size = row
-        .get::<u64, _>(1)
-        .ok_or_else(|| unexpected("missing file size"))?;
-    let sha1 = row
-        .get::<String, _>(2)
-        .ok_or_else(|| unexpected("missing SHA-1"))?;
+    file_info_from_fields(row.get(0), row.get(1), row.get(2))
+}
+
+fn file_info_from_fields(
+    name: Option<String>,
+    size: Option<u64>,
+    sha1: Option<String>,
+) -> Result<FileInfo, WikimediaError> {
+    let name = name.ok_or_else(|| unexpected("missing file name"))?;
+    let size = size.ok_or_else(|| unexpected("missing file size"))?;
+    let sha1 = sha1.ok_or_else(|| unexpected("missing SHA-1"))?;
     file_info(name, size, &sha1)
 }
 
@@ -177,5 +194,114 @@ mod tests {
             file_info("Example.jpg".to_string(), 10, "not/a/hash"),
             Err(WikimediaError::InvalidSha1(_))
         ));
+    }
+
+    #[test]
+    fn file_info_from_fields_reports_missing_columns() {
+        let hash = BASE36.to_string();
+        let error = file_info_from_fields(None, Some(10), Some(hash.clone())).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "unexpected API answer: missing file name"
+        );
+
+        let error =
+            file_info_from_fields(Some("Example.jpg".to_string()), None, Some(hash.clone()))
+                .unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "unexpected API answer: missing file size"
+        );
+
+        let error =
+            file_info_from_fields(Some("Example.jpg".to_string()), Some(10), None).unwrap_err();
+        assert_eq!(error.to_string(), "unexpected API answer: missing SHA-1");
+
+        let info = file_info_from_fields(Some("Example.jpg".to_string()), Some(10), Some(hash))
+            .expect("file info");
+        assert_eq!(
+            info,
+            file_info("Example.jpg".to_string(), 10, BASE36).expect("file info")
+        );
+
+        assert!(matches!(
+            file_info_from_fields(
+                Some("Example.jpg".to_string()),
+                Some(10),
+                Some("not/a/hash".to_string())
+            ),
+            Err(WikimediaError::InvalidSha1(_))
+        ));
+    }
+
+    #[test]
+    fn assemble_check_copies_rows_and_facts() {
+        let sha1 = Sha1Hash::from_hex("a84d2a201166a7db1d3fdba63dece1b1d068e2f3").expect("sha1");
+        let facts = FileFacts { size: 10, sha1 };
+        let existing = file_info("Example.jpg".to_string(), 10, BASE36).expect("file");
+        let duplicate = file_info("Other.jpg".to_string(), 10, BASE36).expect("file");
+        let deleted = file_info("Old.jpg".to_string(), 10, BASE36).expect("file");
+
+        let check = assemble_check(
+            true,
+            Some(existing.clone()),
+            vec![duplicate.clone()],
+            vec![deleted.clone()],
+            true,
+            &facts,
+        );
+
+        assert!(check.page_exists);
+        assert_eq!(check.existing_file, Some(existing));
+        assert_eq!(check.duplicates, vec![duplicate]);
+        assert_eq!(check.deleted_duplicates, vec![deleted]);
+        assert!(check.was_deleted);
+        assert_eq!(check.max_upload_size, None);
+        assert_eq!(check.size, 10);
+        assert_eq!(check.sha1, sha1);
+        assert!(check.same_as_existing());
+    }
+
+    #[test]
+    fn queries_select_the_expected_fields_and_limits() {
+        assert!(PAGE_SQL.contains("page_namespace=6"));
+        assert!(EXISTING_SQL.contains("img_name=?"));
+        assert!(LOGGING_SQL.contains("log_deleted=0"));
+        assert!(duplicate_query().contains("img_sha1=?"));
+        assert!(duplicate_query().contains(&format!("LIMIT {MAX_RESULTS}")));
+        assert!(deleted_query().contains("fa_sha1=? AND fa_deleted=0"));
+        assert!(deleted_query().contains(&format!("LIMIT {MAX_RESULTS}")));
+    }
+
+    fn test_pool() -> WikiPool {
+        let config = tempfile::NamedTempFile::new().expect("config file");
+        std::fs::write(
+            config.path(),
+            "[client]\nuser=u12345\npassword=correcthorsebatterystaple\n",
+        )
+        .expect("write config");
+        let credentials = toolforge::Credentials::from_my_cnf(config.path()).expect("credentials");
+        WikiPool::builder(ANALYTICS_CLUSTER)
+            .credentials(credentials)
+            .build()
+            .expect("pool")
+    }
+
+    #[test]
+    fn with_pool_shares_the_pool() {
+        let replicas = CommonsReplicas::with_pool(test_pool());
+        assert_eq!(replicas.pool().cluster(), ANALYTICS_CLUSTER);
+        let debug = format!("{replicas:?}");
+        assert!(debug.contains("CommonsReplicas"));
+        assert!(debug.contains("WikiPool"));
+    }
+
+    #[test]
+    fn new_reports_missing_credentials_or_returns_a_pool() {
+        match CommonsReplicas::new() {
+            Ok(replicas) => assert_eq!(replicas.pool().cluster(), ANALYTICS_CLUSTER),
+            Err(WikimediaError::Toolforge(_)) => {}
+            Err(other) => panic!("unexpected error: {other:?}"),
+        }
     }
 }

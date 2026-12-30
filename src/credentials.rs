@@ -72,4 +72,9 @@ mod tests {
         assert!(!debug.contains("consumer-secret"));
         assert!(!debug.contains("token-secret"));
     }
+
+    #[test]
+    fn none_credentials_debug_is_plain() {
+        assert_eq!(format!("{:?}", Credentials::None), "None");
+    }
 }

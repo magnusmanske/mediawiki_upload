@@ -700,6 +700,72 @@ async fn upload_file_reports_missing_files_and_directories() {
     assert!(matches!(error, UploadError::NotAFile { .. }));
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn upload_file_reports_unreadable_files() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().expect("temp dir");
+    let path = dir.path().join("unreadable.bin");
+    std::fs::write(&path, TEST_FILE).expect("write");
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).expect("chmod");
+    if std::fs::File::open(&path).is_ok() {
+        // Running as root or on a filesystem that ignores mode bits.
+        return;
+    }
+
+    let server = MockServer::start().await;
+    let uploader = uploader(&server, Credentials::bearer("bearer-token"));
+
+    let error = uploader
+        .upload_file(&path, request())
+        .await
+        .expect_err("unreadable file");
+    assert!(matches!(error, UploadError::File { .. }));
+
+    let error = uploader
+        .upload_file(&path, request().chunk_size(1))
+        .await
+        .expect_err("unreadable chunked file");
+    assert!(matches!(error, UploadError::File { .. }));
+
+    let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+}
+
+#[tokio::test]
+async fn chunked_upload_reports_read_errors() {
+    let server = MockServer::start().await;
+    let file = tempfile::NamedTempFile::new().expect("temp file");
+    std::fs::write(file.path(), TEST_FILE).expect("write");
+    let file_path = file.path().to_path_buf();
+    let truncate_path = file_path.clone();
+    Mock::given(method("POST"))
+        .and(path("/w/api.php"))
+        .and(body_string_contains("meta=tokens"))
+        .respond_with(move |_request: &wiremock::Request| {
+            // The upload opened the file after its metadata check; shrinking
+            // it now makes the next chunk read fail.
+            std::fs::OpenOptions::new()
+                .write(true)
+                .truncate(true)
+                .open(&truncate_path)
+                .expect("open for truncate");
+            ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "query": {"tokens": {"csrftoken": "csrf-token"}}
+            }))
+        })
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let uploader = uploader(&server, Credentials::bearer("bearer-token"));
+    let error = uploader
+        .upload_file(&file_path, request().chunk_size(TEST_CHUNK_SIZE))
+        .await
+        .expect_err("truncated file");
+    assert!(matches!(error, UploadError::File { .. }));
+}
+
 #[tokio::test]
 async fn unexpected_chunk_result_is_an_error() {
     let server = MockServer::start().await;

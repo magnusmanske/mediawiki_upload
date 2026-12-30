@@ -59,9 +59,6 @@ impl FileName {
             .or_else(|| strip_prefix_ci(name, "Image:"))
             .unwrap_or(name)
             .trim();
-        if name.is_empty() {
-            return Err(FileNameError::Empty);
-        }
         if let Some(character) = name
             .chars()
             .find(|character| character.is_control() || FORBIDDEN_CHARACTERS.contains(character))

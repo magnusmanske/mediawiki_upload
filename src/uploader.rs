@@ -89,7 +89,7 @@ impl UploadRequest {
         S: AsRef<str>,
     {
         for warning in warnings {
-            self.add_blocking_warning(warning.as_ref().to_string());
+            push_unique(&mut self.blocking_warnings, warning.as_ref());
         }
         self
     }
@@ -99,8 +99,8 @@ impl UploadRequest {
     /// This adds the `duplicate` and `duplicate-archive` warnings to the
     /// blocking list.
     pub fn block_duplicates(mut self) -> Self {
-        self.add_blocking_warning("duplicate".to_string());
-        self.add_blocking_warning("duplicate-archive".to_string());
+        push_unique(&mut self.blocking_warnings, "duplicate");
+        push_unique(&mut self.blocking_warnings, "duplicate-archive");
         self
     }
 
@@ -114,10 +114,7 @@ impl UploadRequest {
         S: AsRef<str>,
     {
         for tag in tags {
-            let tag = tag.as_ref().trim();
-            if !tag.is_empty() && !self.tags.iter().any(|existing| existing.as_str() == tag) {
-                self.tags.push(tag.to_string());
-            }
+            push_unique(&mut self.tags, tag.as_ref().trim());
         }
         self
     }
@@ -146,10 +143,16 @@ impl UploadRequest {
         &self.filename
     }
 
-    fn add_blocking_warning(&mut self, warning: String) {
-        if !warning.is_empty() && !self.blocking_warnings.contains(&warning) {
-            self.blocking_warnings.push(warning);
-        }
+    /// Whether the first upload request may apply `ignorewarnings` directly.
+    fn sends_ignorewarnings(&self) -> bool {
+        self.ignore_warnings && self.blocking_warnings.is_empty()
+    }
+}
+
+/// Pushes `value` unless it is empty or already in `list`.
+fn push_unique(list: &mut Vec<String>, value: &str) {
+    if !value.is_empty() && !list.iter().any(|existing| existing.as_str() == value) {
+        list.push(value.to_string());
     }
 }
 
@@ -246,7 +249,7 @@ impl Uploader {
     ) -> Result<UploadSuccess, UploadError> {
         let bytes = bytes.into();
         let size = bytes.len() as u64;
-        if let Some(chunk_size) = request.chunk_size.filter(|chunk_size| size > *chunk_size) {
+        if let Some(chunk_size) = request.chunk_size.filter(|&chunk_size| size > chunk_size) {
             return self
                 .upload_bytes_chunked(bytes, size, chunk_size, request)
                 .await;
@@ -274,7 +277,7 @@ impl Uploader {
             });
         }
         let size = metadata.len();
-        if let Some(chunk_size) = request.chunk_size.filter(|chunk_size| size > *chunk_size) {
+        if let Some(chunk_size) = request.chunk_size.filter(|&chunk_size| size > chunk_size) {
             return self
                 .upload_file_chunked(path, size, chunk_size, request)
                 .await;
@@ -370,7 +373,7 @@ impl Uploader {
                 request,
                 token,
                 initial_file_key,
-                request.ignore_warnings && request.blocking_warnings.is_empty(),
+                request.sends_ignorewarnings(),
             )
             .await?;
         let status = self
@@ -489,20 +492,14 @@ impl<'a> ChunkUpload<'a> {
     }
 
     async fn upload_chunk(&self, chunk: Vec<u8>) -> Result<UploadStatus, UploadError> {
-        let mut fields = vec![
-            ("action".to_string(), "upload".to_string()),
-            ("format".to_string(), "json".to_string()),
-            ("assert".to_string(), "user".to_string()),
-            (
-                "filename".to_string(),
-                self.request.filename.as_str().to_string(),
-            ),
+        let mut fields = common_fields(self.request);
+        fields.extend([
             ("filesize".to_string(), self.size.to_string()),
             ("offset".to_string(), self.offset.to_string()),
             ("stash".to_string(), "1".to_string()),
             ("ignorewarnings".to_string(), "1".to_string()),
             ("token".to_string(), self.token.clone()),
-        ];
+        ]);
         if let Some(file_key) = self.file_key.as_deref() {
             fields.push(("filekey".to_string(), file_key.to_string()));
         }
@@ -524,12 +521,12 @@ impl<'a> ChunkUpload<'a> {
         let is_last = self.offset + chunk_len >= self.size;
         let status = self.upload_chunk(chunk).await?;
 
-        if !is_last && status.result != "Continue" {
-            return Err(UploadError::UnexpectedChunkResult {
-                result: status.result,
-            });
-        }
-        if is_last && !matches!(status.result.as_str(), "Success" | "Continue" | "Warning") {
+        let result_ok = if is_last {
+            matches!(status.result.as_str(), "Success" | "Continue" | "Warning")
+        } else {
+            status.result == "Continue"
+        };
+        if !result_ok {
             return Err(UploadError::UnexpectedChunkResult {
                 result: status.result,
             });
@@ -548,7 +545,6 @@ impl<'a> ChunkUpload<'a> {
         self.file_key = Some(
             status
                 .filekey
-                .clone()
                 .or_else(|| self.file_key.clone())
                 .ok_or(UploadError::MissingFileKey)?,
         );
@@ -573,9 +569,9 @@ fn multipart_form(fields: &[(String, String)], name: &str, part: Part) -> Form {
     form.part(name.to_owned(), part)
 }
 
-/// The parameters shared by every upload request.
-fn base_fields(request: &UploadRequest) -> Vec<(String, String)> {
-    let mut fields = vec![
+/// The action, format, assertion and file name shared by upload requests.
+fn common_fields(request: &UploadRequest) -> Vec<(String, String)> {
+    vec![
         ("action".to_string(), "upload".to_string()),
         ("format".to_string(), "json".to_string()),
         ("assert".to_string(), "user".to_string()),
@@ -583,9 +579,14 @@ fn base_fields(request: &UploadRequest) -> Vec<(String, String)> {
             "filename".to_string(),
             request.filename.as_str().to_string(),
         ),
-        ("comment".to_string(), request.comment.clone()),
-        ("text".to_string(), request.text.clone()),
-    ];
+    ]
+}
+
+/// The parameters shared by every upload request.
+fn base_fields(request: &UploadRequest) -> Vec<(String, String)> {
+    let mut fields = common_fields(request);
+    fields.push(("comment".to_string(), request.comment.clone()));
+    fields.push(("text".to_string(), request.text.clone()));
     if !request.tags.is_empty() {
         fields.push(("tags".to_string(), request.tags.join("|")));
     }
@@ -596,7 +597,7 @@ fn base_fields(request: &UploadRequest) -> Vec<(String, String)> {
 fn upload_fields(request: &UploadRequest, token: &str) -> Vec<(String, String)> {
     let mut fields = base_fields(request);
     fields.push(("token".to_string(), token.to_string()));
-    if request.ignore_warnings && request.blocking_warnings.is_empty() {
+    if request.sends_ignorewarnings() {
         fields.push(("ignorewarnings".to_string(), "1".to_string()));
     }
     fields

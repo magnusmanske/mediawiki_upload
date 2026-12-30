@@ -421,11 +421,11 @@ impl Uploader {
     }
 
     async fn csrf_token(&self) -> Result<String, UploadError> {
-        let params = vec![
-            ("action".to_string(), "query".to_string()),
-            ("meta".to_string(), "tokens".to_string()),
-            ("type".to_string(), "csrf".to_string()),
-            ("format".to_string(), "json".to_string()),
+        let params = [
+            field("action", "query"),
+            field("meta", "tokens"),
+            field("type", "csrf"),
+            field("format", "json"),
         ];
         let answer = self.post_form(&params).await?;
         answer
@@ -494,14 +494,14 @@ impl<'a> ChunkUpload<'a> {
     async fn upload_chunk(&self, chunk: Vec<u8>) -> Result<UploadStatus, UploadError> {
         let mut fields = common_fields(self.request);
         fields.extend([
-            ("filesize".to_string(), self.size.to_string()),
-            ("offset".to_string(), self.offset.to_string()),
-            ("stash".to_string(), "1".to_string()),
-            ("ignorewarnings".to_string(), "1".to_string()),
-            ("token".to_string(), self.token.clone()),
+            field("filesize", self.size),
+            field("offset", self.offset),
+            field("stash", 1),
+            field("ignorewarnings", 1),
+            field("token", &self.token),
         ]);
         if let Some(file_key) = self.file_key.as_deref() {
-            fields.push(("filekey".to_string(), file_key.to_string()));
+            fields.push(field("filekey", file_key));
         }
 
         let part = Part::bytes(chunk).file_name(format!("chunk-{}", self.index));
@@ -569,26 +569,28 @@ fn multipart_form(fields: &[(String, String)], name: &str, part: Part) -> Form {
     form.part(name.to_owned(), part)
 }
 
+/// Builds a form field pair.
+fn field(key: &str, value: impl ToString) -> (String, String) {
+    (key.to_string(), value.to_string())
+}
+
 /// The action, format, assertion and file name shared by upload requests.
 fn common_fields(request: &UploadRequest) -> Vec<(String, String)> {
     vec![
-        ("action".to_string(), "upload".to_string()),
-        ("format".to_string(), "json".to_string()),
-        ("assert".to_string(), "user".to_string()),
-        (
-            "filename".to_string(),
-            request.filename.as_str().to_string(),
-        ),
+        field("action", "upload"),
+        field("format", "json"),
+        field("assert", "user"),
+        field("filename", request.filename.as_str()),
     ]
 }
 
 /// The parameters shared by every upload request.
 fn base_fields(request: &UploadRequest) -> Vec<(String, String)> {
     let mut fields = common_fields(request);
-    fields.push(("comment".to_string(), request.comment.clone()));
-    fields.push(("text".to_string(), request.text.clone()));
+    fields.push(field("comment", &request.comment));
+    fields.push(field("text", &request.text));
     if !request.tags.is_empty() {
-        fields.push(("tags".to_string(), request.tags.join("|")));
+        fields.push(field("tags", request.tags.join("|")));
     }
     fields
 }
@@ -596,9 +598,9 @@ fn base_fields(request: &UploadRequest) -> Vec<(String, String)> {
 /// The parameters MediaWiki needs for a first, unchunked upload request.
 fn upload_fields(request: &UploadRequest, token: &str) -> Vec<(String, String)> {
     let mut fields = base_fields(request);
-    fields.push(("token".to_string(), token.to_string()));
+    fields.push(field("token", token));
     if request.sends_ignorewarnings() {
-        fields.push(("ignorewarnings".to_string(), "1".to_string()));
+        fields.push(field("ignorewarnings", 1));
     }
     fields
 }
@@ -613,10 +615,10 @@ fn stashed_fields(
     ignore_warnings: bool,
 ) -> Vec<(String, String)> {
     let mut fields = base_fields(request);
-    fields.push(("token".to_string(), token.to_string()));
-    fields.push(("filekey".to_string(), file_key.to_string()));
+    fields.push(field("token", token));
+    fields.push(field("filekey", file_key));
     if ignore_warnings {
-        fields.push(("ignorewarnings".to_string(), "1".to_string()));
+        fields.push(field("ignorewarnings", 1));
     }
     fields
 }

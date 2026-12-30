@@ -84,49 +84,21 @@ pub struct UploadFailure {
 }
 
 impl UploadFailure {
-    fn described_warnings(&self) -> Vec<String> {
-        const KNOWN: &[(&str, &str)] = &[
-            ("exists", "a different file already uses the name"),
-            ("exists-normalized", "a file with an equivalent name exists"),
-            (
-                "duplicate-archive",
-                "an identical file was uploaded and deleted before",
-            ),
-            ("was-deleted", "this filename was deleted before"),
-            ("badfilename", "the wiki would rename the file to"),
-            ("emptyfile", "the file is empty"),
-            ("empty-file", "the file is empty"),
-            ("no-change", "the current file has the same contents"),
-            (
-                "duplicate-version",
-                "an older version of the file has the same contents",
-            ),
-            (
-                "filetype-unwanted-type",
-                "this file type is not wanted on the wiki",
-            ),
-            (
-                "filetype-banned",
-                "this file type is not allowed on the wiki",
-            ),
-            ("large-file", "the file is larger than the wiki allows"),
-            (
-                "was-deleted-archive",
-                "an earlier version of this file was deleted",
-            ),
-        ];
+    fn duplicate_name(&self) -> Option<String> {
+        let value = self.warnings.get("duplicate")?;
+        let first = match value {
+            Value::Array(values) => values.first(),
+            other => Some(other),
+        };
+        first.and_then(non_empty_text)
+    }
 
+    fn described_warnings(&self) -> Vec<String> {
         let mut parts = Vec::new();
-        if let Some(value) = self.warnings.get("duplicate") {
-            let first = match value {
-                Value::Array(values) => values.first(),
-                other => Some(other),
-            };
-            if let Some(name) = first.and_then(non_empty_text) {
-                parts.push(format!("identical file already on the wiki as \"{name}\""));
-            }
+        if let Some(name) = self.duplicate_name() {
+            parts.push(format!("identical file already on the wiki as \"{name}\""));
         }
-        for (key, description) in KNOWN {
+        for (key, description) in KNOWN_WARNINGS {
             let Some(value) = self.warnings.get(*key) else {
                 continue;
             };
@@ -136,7 +108,7 @@ impl UploadFailure {
             }
         }
         for (key, value) in &self.warnings {
-            if key == "duplicate" || KNOWN.iter().any(|(known, _)| known == key) {
+            if key == "duplicate" || KNOWN_WARNINGS.iter().any(|(known, _)| known == key) {
                 continue;
             }
             parts.push(format!("{key}: {value}"));
@@ -144,6 +116,38 @@ impl UploadFailure {
         parts
     }
 }
+
+/// Warnings with a known description, in display order.
+const KNOWN_WARNINGS: &[(&str, &str)] = &[
+    ("exists", "a different file already uses the name"),
+    ("exists-normalized", "a file with an equivalent name exists"),
+    (
+        "duplicate-archive",
+        "an identical file was uploaded and deleted before",
+    ),
+    ("was-deleted", "this filename was deleted before"),
+    ("badfilename", "the wiki would rename the file to"),
+    ("emptyfile", "the file is empty"),
+    ("empty-file", "the file is empty"),
+    ("no-change", "the current file has the same contents"),
+    (
+        "duplicate-version",
+        "an older version of the file has the same contents",
+    ),
+    (
+        "filetype-unwanted-type",
+        "this file type is not wanted on the wiki",
+    ),
+    (
+        "filetype-banned",
+        "this file type is not allowed on the wiki",
+    ),
+    ("large-file", "the file is larger than the wiki allows"),
+    (
+        "was-deleted-archive",
+        "an earlier version of this file was deleted",
+    ),
+];
 
 impl fmt::Display for UploadFailure {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

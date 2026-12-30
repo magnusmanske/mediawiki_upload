@@ -221,4 +221,97 @@ mod tests {
         let name = "a".repeat(MAX_FILE_NAME_BYTES);
         assert!(FileName::new(&name).is_ok());
     }
+
+    #[test]
+    fn checks_the_length_after_uppercasing() {
+        // U+0390 expands to three code points (six bytes) when uppercased, so
+        // a name at the byte limit before uppercasing must still be rejected.
+        let name = format!("ΐ{}", "a".repeat(MAX_FILE_NAME_BYTES - 2));
+        assert_eq!(FileName::new(&name).unwrap_err(), FileNameError::TooLong);
+    }
+
+    #[test]
+    fn rejects_every_forbidden_character() {
+        for character in FORBIDDEN_CHARACTERS {
+            let name = format!("a{character}b.jpg");
+            assert_eq!(
+                FileName::new(&name).unwrap_err(),
+                FileNameError::ForbiddenCharacter(character)
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_control_characters_in_the_middle() {
+        assert_eq!(
+            FileName::new("a\tb.jpg").unwrap_err(),
+            FileNameError::ForbiddenCharacter('\t')
+        );
+        assert_eq!(
+            FileName::new("a\u{7f}b.jpg").unwrap_err(),
+            FileNameError::ForbiddenCharacter('\u{7f}')
+        );
+    }
+
+    #[test]
+    fn keeps_case_after_the_first_letter() {
+        assert_eq!(
+            FileName::new("example IMAGE.jpg").expect("name").as_str(),
+            "Example_IMAGE.jpg"
+        );
+    }
+
+    #[test]
+    fn trims_around_a_prefix_and_ignores_embedded_prefixes() {
+        assert_eq!(
+            FileName::new("  file:  Example.jpg  ")
+                .expect("name")
+                .as_str(),
+            "Example.jpg"
+        );
+        assert_eq!(
+            FileName::new("My File:Example.jpg").expect("name").as_str(),
+            "My_File:Example.jpg"
+        );
+        assert_eq!(
+            FileName::new("Filex.jpg").expect("name").as_str(),
+            "Filex.jpg"
+        );
+        assert_eq!(FileName::new("Image:").unwrap_err(), FileNameError::Empty);
+    }
+
+    #[test]
+    fn converts_to_and_from_strings() {
+        let name: FileName = "example.jpg".parse().expect("parse");
+        assert_eq!(name.as_str(), "Example.jpg");
+        assert_eq!(name.to_string(), "Example.jpg");
+        assert_eq!(name.as_ref(), "Example.jpg");
+        assert_eq!(name.into_string(), "Example.jpg");
+    }
+
+    #[test]
+    fn from_url_reports_invalid_urls() {
+        assert!(matches!(
+            FileName::from_url("not a url"),
+            Err(FileNameError::Url(_))
+        ));
+    }
+
+    #[test]
+    fn from_url_decodes_before_checking_characters() {
+        assert_eq!(
+            FileName::from_url("https://example.org/a/Bad%23name.jpg").unwrap_err(),
+            FileNameError::ForbiddenCharacter('#')
+        );
+    }
+
+    #[test]
+    fn from_url_uses_the_last_non_empty_segment() {
+        assert_eq!(
+            FileName::from_url("https://example.org/a/b/?x=1#fragment")
+                .expect("name")
+                .as_str(),
+            "B"
+        );
+    }
 }

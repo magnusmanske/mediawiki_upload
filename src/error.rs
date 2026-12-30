@@ -429,4 +429,108 @@ mod tests {
         assert_eq!(error.info.as_deref(), Some("Not authorized"));
         assert!(ApiError::from_response(&json!({"query": {}})).is_none());
     }
+
+    #[test]
+    fn api_error_accepts_string_errors_with_top_level_message() {
+        let response = json!({
+            "error": "mwoauth-invalid-authorization",
+            "message": "Not authorized"
+        });
+        let error = ApiError::from_response(&response).expect("API error");
+        assert_eq!(error.code, "mwoauth-invalid-authorization");
+        assert_eq!(error.info.as_deref(), Some("Not authorized"));
+    }
+
+    #[test]
+    fn api_error_extracts_non_string_info_and_default_code() {
+        let error = ApiError::from_value(&json!({"info": ["a", "b"]}));
+        assert_eq!(error.code, "unknown");
+        assert_eq!(error.info.as_deref(), Some(r#"["a","b"]"#));
+
+        let error = ApiError::from_value(&json!({"code": "x", "message": "from message"}));
+        assert_eq!(error.code, "x");
+        assert_eq!(error.info.as_deref(), Some("from message"));
+    }
+
+    #[test]
+    fn api_error_display_handles_blank_fields() {
+        let error = ApiError {
+            code: "  ".to_string(),
+            info: Some("  ".to_string()),
+        };
+        assert_eq!(error.to_string(), "unspecified API error");
+
+        let error = ApiError {
+            code: "  ".to_string(),
+            info: Some("Only info".to_string()),
+        };
+        assert_eq!(error.to_string(), "Only info");
+
+        let error = ApiError {
+            code: "onlycode".to_string(),
+            info: Some("   ".to_string()),
+        };
+        assert_eq!(error.to_string(), "onlycode");
+    }
+
+    #[test]
+    fn describes_known_warnings_in_a_stable_order() {
+        let failure = failure(json!({
+            "duplicate": "Other.jpg",
+            "exists": "",
+            "badfilename": "Renamed.jpg",
+            "emptyfile": false,
+            "custom": {"nested": true}
+        }));
+        assert_eq!(
+            failure.to_string(),
+            "Warning: identical file already on the wiki as \"Other.jpg\"; \
+             a different file already uses the name; \
+             the wiki would rename the file to \"Renamed.jpg\"; \
+             the file is empty; \
+             custom: {\"nested\":true}"
+        );
+    }
+
+    #[test]
+    fn snippet_truncates_long_bodies() {
+        assert_eq!(snippet("short"), "short");
+        let exact = "x".repeat(500);
+        assert_eq!(snippet(&exact), exact);
+        let long = "x".repeat(501);
+        assert_eq!(snippet(&long), format!("{}…", "x".repeat(500)));
+        let multibyte = "é".repeat(501);
+        let result = snippet(&multibyte);
+        assert_eq!(result.chars().count(), 501);
+        assert!(result.ends_with('…'));
+    }
+
+    #[test]
+    fn parse_classifies_response_failures() {
+        assert!(ApiResponseError::parse(reqwest::StatusCode::OK, r#"{"query":{}}"#).is_ok());
+        assert!(matches!(
+            ApiResponseError::parse(reqwest::StatusCode::OK, "not json"),
+            Err(ApiResponseError::Json { .. })
+        ));
+        assert!(matches!(
+            ApiResponseError::parse(reqwest::StatusCode::INTERNAL_SERVER_ERROR, "oops"),
+            Err(ApiResponseError::HttpStatus { status, .. })
+                if status == reqwest::StatusCode::INTERNAL_SERVER_ERROR
+        ));
+        assert!(matches!(
+            ApiResponseError::parse(
+                reqwest::StatusCode::INTERNAL_SERVER_ERROR,
+                r#"{"query":{}}"#
+            ),
+            Err(ApiResponseError::HttpStatus { .. })
+        ));
+        // An API error object wins over the HTTP status.
+        match ApiResponseError::parse(
+            reqwest::StatusCode::INTERNAL_SERVER_ERROR,
+            r#"{"error":{"code":"internal","info":"boom"}}"#,
+        ) {
+            Err(ApiResponseError::Api(error)) => assert_eq!(error.code, "internal"),
+            other => panic!("unexpected: {other:?}"),
+        }
+    }
 }

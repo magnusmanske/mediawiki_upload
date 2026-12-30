@@ -788,4 +788,168 @@ mod tests {
         assert!(check.size_allowed());
         assert!(!check.needs_review());
     }
+
+    fn base_check() -> CommonsCheck {
+        CommonsCheck {
+            page_exists: false,
+            existing_file: None,
+            duplicates: vec![],
+            deleted_duplicates: vec![],
+            was_deleted: false,
+            max_upload_size: Some(100),
+            size: 100,
+            sha1: Sha1Hash::from_hex(HEX).expect("hex"),
+        }
+    }
+
+    fn file_info(name: &str, size: u64, sha1: Sha1Hash) -> FileInfo {
+        FileInfo {
+            name: name.to_string(),
+            size,
+            sha1,
+            mime: None,
+            url: None,
+        }
+    }
+
+    #[test]
+    fn check_helpers_flag_conflicts_and_size_limits() {
+        let sha1 = Sha1Hash::from_hex(HEX).expect("hex");
+
+        let mut check = base_check();
+        check.page_exists = true;
+        assert!(!check.is_free());
+
+        let mut check = base_check();
+        check.duplicates.push(file_info("Other.jpg", 100, sha1));
+        assert!(!check.is_free());
+
+        let mut check = base_check();
+        check.existing_file = Some(file_info("Example.jpg", 100, sha1));
+        assert!(check.same_as_existing());
+        assert!(!check.is_free());
+
+        check.existing_file = Some(file_info("Example.jpg", 99, sha1));
+        assert!(!check.same_as_existing());
+
+        let other_sha1 = Sha1Hash::from_hex(&"0".repeat(40)).expect("hex");
+        check.existing_file = Some(file_info("Example.jpg", 100, other_sha1));
+        assert!(!check.same_as_existing());
+
+        let mut check = base_check();
+        check
+            .deleted_duplicates
+            .push(file_info("Old.jpg", 10, sha1));
+        assert!(check.needs_review());
+        assert!(!check.is_free());
+
+        let mut check = base_check();
+        check.was_deleted = true;
+        assert!(check.needs_review());
+
+        let mut check = base_check();
+        check.max_upload_size = Some(99);
+        assert!(!check.size_allowed());
+        check.max_upload_size = None;
+        assert!(check.size_allowed());
+    }
+
+    #[test]
+    fn sha1_trims_whitespace_and_accepts_uppercase_hex() {
+        let upper = format!("  {}  ", HEX.to_uppercase());
+        let sha1 = Sha1Hash::from_hex(&upper).expect("hex");
+        assert_eq!(sha1.to_hex(), HEX);
+        assert_eq!(format!("{sha1}"), HEX);
+        assert_eq!(format!("{sha1:?}"), format!("Sha1Hash(\"{HEX}\")"));
+    }
+
+    #[test]
+    fn base36_accepts_uppercase_and_padded_values() {
+        let sha1 = Sha1Hash::from_hex(HEX).expect("hex");
+        assert_eq!(
+            Sha1Hash::from_base36(&BASE36.to_uppercase()).expect("base36"),
+            sha1
+        );
+        let padded = format!("0{}", "z".repeat(SHA1_BASE36_LEN - 1));
+        assert_eq!(
+            Sha1Hash::from_base36(&padded).expect("padded").to_base36(),
+            padded
+        );
+    }
+
+    #[test]
+    fn sha1_rejects_invalid_base36_boundaries() {
+        assert!(Sha1Hash::from_base36("").is_err());
+        // 31 base36 digits can represent values above 160 bits.
+        assert!(Sha1Hash::from_base36(&"z".repeat(SHA1_BASE36_LEN)).is_err());
+        assert!(Sha1Hash::from_base36(&"z".repeat(SHA1_BASE36_LEN + 1)).is_err());
+    }
+
+    #[tokio::test]
+    async fn file_facts_matches_bytes_facts() {
+        let file = tempfile::NamedTempFile::new().expect("temp file");
+        std::fs::write(file.path(), b"test bytes").expect("write");
+        let facts = file_facts(file.path()).await.expect("facts");
+        assert_eq!(facts, bytes_facts(b"test bytes"));
+    }
+
+    #[tokio::test]
+    async fn file_facts_reports_missing_files() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let error = file_facts(dir.path().join("missing.bin"))
+            .await
+            .expect_err("missing file");
+        assert!(matches!(error, WikimediaError::File { .. }));
+    }
+
+    #[test]
+    fn parse_file_info_rejects_missing_or_invalid_fields() {
+        assert!(matches!(
+            parse_file_info(&serde_json::json!({"sha1": HEX}), "Example.jpg"),
+            Err(WikimediaError::Unexpected { .. })
+        ));
+        assert!(matches!(
+            parse_file_info(&serde_json::json!({"size": 1}), "Example.jpg"),
+            Err(WikimediaError::Unexpected { .. })
+        ));
+        assert!(matches!(
+            parse_file_info(&serde_json::json!({"size": -1, "sha1": HEX}), "Example.jpg"),
+            Err(WikimediaError::Unexpected { .. })
+        ));
+        assert!(matches!(
+            parse_file_info(
+                &serde_json::json!({"size": "ten", "sha1": HEX}),
+                "Example.jpg"
+            ),
+            Err(WikimediaError::Unexpected { .. })
+        ));
+        assert!(matches!(
+            parse_file_info(
+                &serde_json::json!({"size": 1, "sha1": "nope"}),
+                "Example.jpg"
+            ),
+            Err(WikimediaError::InvalidSha1(_))
+        ));
+    }
+
+    #[test]
+    fn file_title_uses_the_file_namespace() {
+        let name = FileName::new("example.jpg").expect("name");
+        assert_eq!(file_title(&name), "File:Example.jpg");
+    }
+
+    #[test]
+    fn rejects_non_http_api_urls() {
+        let client = Client::new();
+        assert!(matches!(
+            CommonsClient::with_client_and_url(client.clone(), "file:///w/api.php"),
+            Err(WikimediaError::InvalidScheme)
+        ));
+        assert!(matches!(
+            CommonsClient::with_client_and_url(client.clone(), "not a url"),
+            Err(WikimediaError::InvalidUrl(_))
+        ));
+        let commons = CommonsClient::with_client(client).expect("commons client");
+        assert_eq!(commons.api_url().as_str(), crate::COMMONS_API);
+    }
 }

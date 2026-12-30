@@ -52,6 +52,19 @@ mod tests {
             parse("file:///w/api.php").unwrap_err(),
             ApiUrlError::InvalidScheme
         );
+        assert_eq!(
+            parse("ftp://example.org/w/api.php").unwrap_err(),
+            ApiUrlError::InvalidScheme
+        );
+    }
+
+    #[test]
+    fn keeps_the_whole_url() {
+        let url = parse("https://example.org:8443/w/api.php?action=query").expect("URL");
+        assert_eq!(
+            url.as_str(),
+            "https://example.org:8443/w/api.php?action=query"
+        );
     }
 
     #[test]

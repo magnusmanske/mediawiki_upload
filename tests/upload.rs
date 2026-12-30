@@ -574,3 +574,224 @@ fn rejects_non_http_api_urls() {
     let result = Uploader::new("file:///w/api.php", "test/1.0", Credentials::None);
     assert!(matches!(result, Err(UploadError::InvalidScheme)));
 }
+
+#[tokio::test]
+async fn missing_csrf_token_is_an_error() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/w/api.php"))
+        .and(body_string_contains("meta=tokens"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "query": {"tokens": {}}
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let error = uploader(&server, Credentials::bearer("bearer-token"))
+        .upload_bytes(b"test bytes".to_vec(), request())
+        .await
+        .expect_err("missing token");
+    assert!(matches!(error, UploadError::MissingToken { .. }));
+}
+
+#[tokio::test]
+async fn missing_upload_result_is_an_error() {
+    let server = MockServer::start().await;
+    mount_token(&server).await;
+    Mock::given(method("POST"))
+        .and(path("/w/api.php"))
+        .and(body_string_contains("name=\"file\""))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "query": {}
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let error = uploader(&server, Credentials::bearer("bearer-token"))
+        .upload_bytes(b"test bytes".to_vec(), request())
+        .await
+        .expect_err("missing upload result");
+    assert!(matches!(error, UploadError::MissingUpload { .. }));
+}
+
+#[tokio::test]
+async fn malformed_upload_result_is_an_error() {
+    let server = MockServer::start().await;
+    mount_token(&server).await;
+    Mock::given(method("POST"))
+        .and(path("/w/api.php"))
+        .and(body_string_contains("name=\"file\""))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "upload": "not an object"
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let error = uploader(&server, Credentials::bearer("bearer-token"))
+        .upload_bytes(b"test bytes".to_vec(), request())
+        .await
+        .expect_err("malformed upload result");
+    assert!(matches!(error, UploadError::MalformedUpload { .. }));
+}
+
+#[tokio::test]
+async fn non_json_response_is_an_error() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/w/api.php"))
+        .and(body_string_contains("meta=tokens"))
+        .respond_with(ResponseTemplate::new(200).set_body_string("<html>not json</html>"))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let error = uploader(&server, Credentials::bearer("bearer-token"))
+        .upload_bytes(b"test bytes".to_vec(), request())
+        .await
+        .expect_err("non-JSON response");
+    assert!(matches!(
+        error,
+        UploadError::ApiResponse(ApiResponseError::Json { .. })
+    ));
+}
+
+#[tokio::test]
+async fn http_error_status_is_an_error() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/w/api.php"))
+        .and(body_string_contains("meta=tokens"))
+        .respond_with(ResponseTemplate::new(500).set_body_string("server error"))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let error = uploader(&server, Credentials::bearer("bearer-token"))
+        .upload_bytes(b"test bytes".to_vec(), request())
+        .await
+        .expect_err("HTTP error");
+    match error {
+        UploadError::ApiResponse(ApiResponseError::HttpStatus { status, .. }) => {
+            assert_eq!(status.as_u16(), 500);
+        }
+        other => panic!("unexpected error: {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn upload_file_reports_missing_files_and_directories() {
+    let server = MockServer::start().await;
+    let uploader = uploader(&server, Credentials::bearer("bearer-token"));
+    let dir = tempfile::tempdir().expect("temp dir");
+
+    let error = uploader
+        .upload_file(dir.path().join("missing.bin"), request())
+        .await
+        .expect_err("missing file");
+    assert!(matches!(error, UploadError::File { .. }));
+
+    let error = uploader
+        .upload_file(dir.path(), request())
+        .await
+        .expect_err("directory");
+    assert!(matches!(error, UploadError::NotAFile { .. }));
+}
+
+#[tokio::test]
+async fn unexpected_chunk_result_is_an_error() {
+    let server = MockServer::start().await;
+    mount_token(&server).await;
+    Mock::given(method("POST"))
+        .and(path("/w/api.php"))
+        .and(body_string_contains("name=\"chunk\""))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "upload": {"result": "Success", "offset": 5, "filekey": "stash-key"}
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let error = uploader(&server, Credentials::bearer("bearer-token"))
+        .upload_bytes(TEST_FILE.to_vec(), request().chunk_size(TEST_CHUNK_SIZE))
+        .await
+        .expect_err("early success");
+    match error {
+        UploadError::UnexpectedChunkResult { result } => assert_eq!(result, "Success"),
+        other => panic!("unexpected error: {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn chunk_upload_requires_a_file_key() {
+    let server = MockServer::start().await;
+    mount_token(&server).await;
+    Mock::given(method("POST"))
+        .and(path("/w/api.php"))
+        .and(body_string_contains("name=\"chunk\""))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "upload": {"result": "Continue", "offset": 5}
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let error = uploader(&server, Credentials::bearer("bearer-token"))
+        .upload_bytes(TEST_FILE.to_vec(), request().chunk_size(TEST_CHUNK_SIZE))
+        .await
+        .expect_err("missing file key");
+    assert!(matches!(error, UploadError::MissingFileKey));
+}
+
+#[tokio::test]
+async fn files_at_the_chunk_threshold_are_uploaded_in_one_request() {
+    let server = MockServer::start().await;
+    mount_token(&server).await;
+    Mock::given(method("POST"))
+        .and(path("/w/api.php"))
+        .and(body_string_contains("name=\"file\""))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "upload": {"result": "Success", "filename": "Example_image.jpg"}
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let bytes = vec![b'x'; usize::try_from(TEST_CHUNK_SIZE).expect("chunk size")];
+    let result = uploader(&server, Credentials::bearer("bearer-token"))
+        .upload_bytes(bytes, request().chunk_size(TEST_CHUNK_SIZE))
+        .await
+        .expect("single upload");
+    assert_eq!(result.filename, "Example_image.jpg");
+    let bodies = bodies(server.received_requests().await.unwrap_or_default());
+    assert!(!bodies.iter().any(|body| body.contains("name=\"chunk\"")));
+}
+
+#[tokio::test]
+async fn no_credentials_sends_no_authorization_header() {
+    let server = MockServer::start().await;
+    mount_token(&server).await;
+    Mock::given(method("POST"))
+        .and(path("/w/api.php"))
+        .and(body_string_contains("name=\"file\""))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "upload": {"result": "Success", "filename": "Example_image.jpg"}
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    uploader(&server, Credentials::None)
+        .upload_bytes(b"test bytes".to_vec(), request())
+        .await
+        .expect("upload");
+
+    let requests = server.received_requests().await.unwrap_or_default();
+    assert!(
+        requests
+            .iter()
+            .all(|request| !request.headers.contains_key("authorization"))
+    );
+}

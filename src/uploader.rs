@@ -811,4 +811,185 @@ mod tests {
         assert!(warning_is_present(Some(&json!("Other.jpg"))));
         assert!(warning_is_present(Some(&json!(true))));
     }
+
+    #[test]
+    fn filename_is_normalized() {
+        let request = UploadRequest::new(FileName::new("example image.jpg").expect("name"));
+        assert_eq!(request.filename().as_str(), "Example_image.jpg");
+    }
+
+    #[test]
+    fn tags_are_trimmed_and_deduplicated() {
+        let request = request().tags([" flickr2commons ", "", "flickr2commons", "other"]);
+        assert_eq!(request.tags, ["flickr2commons", "other"]);
+    }
+
+    #[test]
+    fn block_duplicates_adds_both_warning_keys_once() {
+        let request = request()
+            .blocking_warnings(["duplicate"])
+            .block_duplicates()
+            .block_duplicates();
+        assert_eq!(
+            request.blocking_warnings,
+            ["duplicate", "duplicate-archive"]
+        );
+    }
+
+    #[test]
+    fn chunk_size_is_the_threshold_not_a_limit() {
+        let sized = request().chunk_size(10);
+        assert_eq!(sized.chunk_size_for(10), None);
+        assert_eq!(sized.chunk_size_for(11), Some(10));
+        assert_eq!(request().chunk_size_for(1_000_000), None);
+    }
+
+    #[test]
+    fn common_and_base_fields_carry_request_data() {
+        let request = request().comment("a comment").text("== Summary ==");
+        assert_eq!(
+            common_fields(&request),
+            vec![
+                ("action".to_string(), "upload".to_string()),
+                ("format".to_string(), "json".to_string()),
+                ("assert".to_string(), "user".to_string()),
+                ("filename".to_string(), "Example.jpg".to_string()),
+            ]
+        );
+        let fields = base_fields(&request);
+        assert!(fields.contains(&("comment".to_string(), "a comment".to_string())));
+        assert!(fields.contains(&("text".to_string(), "== Summary ==".to_string())));
+    }
+
+    #[test]
+    fn parse_upload_reads_the_upload_object() {
+        let status = parse_upload(&json!({
+            "upload": {
+                "result": "Warning",
+                "filename": "Other.jpg",
+                "filekey": "key",
+                "offset": 12,
+                "warnings": {"exists": "Other.jpg"}
+            }
+        }))
+        .expect("status");
+        assert_eq!(status.result, "Warning");
+        assert_eq!(status.filename.as_deref(), Some("Other.jpg"));
+        assert_eq!(status.filekey.as_deref(), Some("key"));
+        assert_eq!(status.offset, Some(12));
+        assert!(status.warnings.contains_key("exists"));
+    }
+
+    #[test]
+    fn parse_upload_rejects_missing_or_malformed_uploads() {
+        assert!(matches!(
+            parse_upload(&json!({})),
+            Err(UploadError::MissingUpload { .. })
+        ));
+        assert!(matches!(
+            parse_upload(&json!({"upload": null})),
+            Err(UploadError::MissingUpload { .. })
+        ));
+        assert!(matches!(
+            parse_upload(&json!({"upload": "not an object"})),
+            Err(UploadError::MalformedUpload { .. })
+        ));
+        assert!(matches!(
+            parse_upload(&json!({"upload": {"offset": "not a number"}})),
+            Err(UploadError::MalformedUpload { .. })
+        ));
+    }
+
+    #[test]
+    fn upload_success_uses_the_returned_or_requested_name() {
+        let status = |filename: Option<&str>| UploadStatus {
+            result: "Success".to_string(),
+            filename: filename.map(str::to_string),
+            filekey: None,
+            offset: None,
+            warnings: BTreeMap::new(),
+        };
+        assert_eq!(
+            upload_success(status(Some("Stored.jpg")), &request())
+                .expect("success")
+                .filename,
+            "Stored.jpg"
+        );
+        assert_eq!(
+            upload_success(status(None), &request())
+                .expect("success")
+                .filename,
+            "Example.jpg"
+        );
+    }
+
+    #[test]
+    fn upload_success_rejects_non_success_results() {
+        let status = UploadStatus {
+            result: "Warning".to_string(),
+            filename: None,
+            filekey: None,
+            offset: None,
+            warnings: BTreeMap::from([("exists".to_string(), json!("Other.jpg"))]),
+        };
+        match upload_success(status, &request()) {
+            Err(UploadError::Upload(failure)) => {
+                assert_eq!(failure.result, "Warning");
+                assert!(failure.warnings.contains_key("exists"));
+            }
+            other => panic!("unexpected: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn blocking_warnings_ignore_empty_collections() {
+        fn status(warnings: Value) -> UploadStatus {
+            serde_json::from_value(json!({"result": "Warning", "warnings": warnings}))
+                .expect("status")
+        }
+        let request = request().block_duplicates();
+        assert!(!has_blocking_warning(
+            &request,
+            &status(json!({"duplicate": []}))
+        ));
+        assert!(!has_blocking_warning(
+            &request,
+            &status(json!({"duplicate": {}}))
+        ));
+        assert!(has_blocking_warning(
+            &request,
+            &status(json!({"duplicate": ["Other.jpg"]}))
+        ));
+        assert!(has_blocking_warning(
+            &request,
+            &status(json!({"duplicate-archive": "Old.jpg"}))
+        ));
+        assert!(!has_blocking_warning(
+            &request,
+            &status(json!({"was-deleted": "Example.jpg"}))
+        ));
+    }
+
+    #[test]
+    fn uploader_rejects_invalid_urls_and_defaults_to_commons() {
+        let result = Uploader::new("not a url", "test/1.0", crate::Credentials::None);
+        assert!(matches!(result, Err(UploadError::InvalidUrl(_))));
+
+        let uploader = Uploader::commons("test/1.0", crate::Credentials::None).expect("commons");
+        assert_eq!(uploader.api_url().as_str(), COMMONS_API);
+    }
+
+    #[test]
+    fn uploader_redacts_credentials_in_debug() {
+        let uploader = Uploader::new(
+            "https://example.org/w/api.php",
+            "test/1.0",
+            crate::Credentials::bearer("secret-token"),
+        )
+        .expect("uploader");
+        let debug = format!("{uploader:?}");
+        assert!(!debug.contains("secret-token"));
+        assert!(debug.contains("example.org"));
+        assert!(debug.contains("/w/api.php"));
+    }
 }

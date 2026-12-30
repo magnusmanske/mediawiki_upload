@@ -295,4 +295,79 @@ mod tests {
         assert!(header.contains("oauth_token=\"tk\""));
         assert!(header.contains("oauth_signature=\""));
     }
+
+    #[test]
+    fn authorization_header_lists_all_oauth_parameters() {
+        let oauth = OAuth1::new("ck", "consumer-secret", "tk", "token-secret");
+        let header = oauth
+            .authorization_header("GET", "https://example.org/w/api.php?action=query", &[])
+            .expect("header");
+        for field in [
+            "oauth_consumer_key=\"ck\"",
+            "oauth_token=\"tk\"",
+            "oauth_version=\"1.0\"",
+            "oauth_nonce=\"",
+            "oauth_timestamp=\"",
+            "oauth_signature_method=\"HMAC-SHA1\"",
+            "oauth_signature=\"",
+        ] {
+            assert!(header.contains(field), "missing {field} in {header}");
+        }
+    }
+
+    #[test]
+    fn nonces_differ_between_headers() {
+        let oauth = OAuth1::new("ck", "consumer-secret", "tk", "token-secret");
+        let first = oauth
+            .authorization_header("GET", "https://example.org/w/api.php", &[])
+            .expect("first");
+        let second = oauth
+            .authorization_header("GET", "https://example.org/w/api.php", &[])
+            .expect("second");
+        assert_ne!(first, second);
+    }
+
+    #[test]
+    fn method_case_does_not_change_the_signature() {
+        let params = pairs(&[("action", "query")]);
+        let lower = sign(
+            "post",
+            "https://example.org/w/api.php",
+            &params,
+            "consumer",
+            "token",
+        )
+        .expect("signing");
+        let upper = sign(
+            "POST",
+            "https://example.org/w/api.php",
+            &params,
+            "consumer",
+            "token",
+        )
+        .expect("signing");
+        assert_eq!(lower, upper);
+    }
+
+    #[test]
+    fn sign_rejects_unparseable_urls() {
+        assert!(matches!(
+            sign("GET", "not a url", &[], "consumer", "token"),
+            Err(OAuthError::InvalidUrl(_))
+        ));
+        let oauth = OAuth1::new("ck", "consumer-secret", "tk", "token-secret");
+        assert!(matches!(
+            oauth.authorization_header("POST", "not a url", &[]),
+            Err(OAuthError::InvalidUrl(_))
+        ));
+    }
+
+    #[test]
+    fn base_string_uri_without_path_keeps_root() {
+        let url = Url::parse("https://example.org").expect("url");
+        assert_eq!(
+            base_string_uri(&url).expect("base URI"),
+            "https://example.org/"
+        );
+    }
 }

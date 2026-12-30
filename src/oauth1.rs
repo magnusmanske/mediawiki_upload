@@ -8,7 +8,7 @@ use crate::param;
 use base64::Engine;
 use hmac::{Hmac, KeyInit, Mac};
 use sha1::Sha1;
-use std::fmt;
+use std::fmt::{self, Write as _};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 use thiserror::Error;
@@ -141,15 +141,7 @@ fn sign(
     token_secret: &str,
 ) -> Result<String, OAuthError> {
     let parsed = Url::parse(url)?;
-    let host = parsed.host_str().ok_or(OAuthError::MissingHost)?;
-    let scheme = parsed.scheme();
-
-    let mut base = format!("{scheme}://{host}");
-    // `Url::port` already omits the scheme's default port.
-    if let Some(port) = parsed.port() {
-        base.push_str(&format!(":{port}"));
-    }
-    base.push_str(parsed.path());
+    let base = base_string_uri(&parsed)?;
 
     let mut pairs: Vec<(String, String)> = parsed
         .query_pairs()
@@ -177,6 +169,18 @@ fn sign(
         .map_err(|error| OAuthError::Signing(error.to_string()))?;
     mac.update(base_string.as_bytes());
     Ok(base64::engine::general_purpose::STANDARD.encode(mac.finalize().into_bytes()))
+}
+
+/// The scheme, host, port and path of a URL, without query or fragment.
+fn base_string_uri(url: &Url) -> Result<String, OAuthError> {
+    let host = url.host_str().ok_or(OAuthError::MissingHost)?;
+    let mut base = format!("{}://{host}", url.scheme());
+    // `Url::port` already omits the scheme's default port.
+    if let Some(port) = url.port() {
+        let _ = write!(base, ":{port}");
+    }
+    base.push_str(url.path());
+    Ok(base)
 }
 
 /// RFC 3986 percent-encoding, matching PHP's `rawurlencode`.
@@ -219,6 +223,20 @@ mod tests {
         )
         .expect("signing");
         assert_eq!(signature, "LGExTIHUCc6kOdGfRPmri7bcuMQ=");
+    }
+
+    #[test]
+    fn base_string_uri_keeps_explicit_port_only() {
+        let url = Url::parse("https://example.org:8443/w/api.php?x=1").expect("url");
+        assert_eq!(
+            base_string_uri(&url).expect("base URI"),
+            "https://example.org:8443/w/api.php"
+        );
+        let url = Url::parse("https://example.org:443/w/api.php").expect("url");
+        assert_eq!(
+            base_string_uri(&url).expect("base URI"),
+            "https://example.org/w/api.php"
+        );
     }
 
     #[test]

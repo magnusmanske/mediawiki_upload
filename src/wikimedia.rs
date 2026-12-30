@@ -410,7 +410,7 @@ impl CommonsClient {
 
     /// The page for `filename`, with its current file if there is one.
     pub async fn file_page(&self, filename: &FileName) -> Result<FilePage, WikimediaError> {
-        let title = format!("File:{}", filename);
+        let title = file_title(filename);
         let answer = self
             .get(&[
                 ("action", "query"),
@@ -478,7 +478,7 @@ impl CommonsClient {
 
     /// Whether the target name appears in the deletion log.
     pub async fn was_deleted(&self, filename: &FileName) -> Result<bool, WikimediaError> {
-        let title = format!("File:{}", filename);
+        let title = file_title(filename);
         let answer = self
             .get(&[
                 ("action", "query"),
@@ -555,6 +555,10 @@ impl CommonsClient {
     }
 }
 
+fn file_title(filename: &FileName) -> String {
+    format!("File:{filename}")
+}
+
 fn file_list(value: Option<&Value>) -> Result<Vec<FileInfo>, WikimediaError> {
     let Some(value) = value.filter(|value| !value.is_null()) else {
         return Ok(Vec::new());
@@ -588,12 +592,14 @@ fn parse_file_info(value: &Value, fallback_name: &str) -> Result<FileInfo, Wikim
         name,
         size,
         sha1,
-        mime: value
-            .get("mime")
-            .and_then(Value::as_str)
-            .map(str::to_string),
-        url: value.get("url").and_then(Value::as_str).map(str::to_string),
+        mime: string_field(value, "mime"),
+        url: string_field(value, "url"),
     })
+}
+
+/// A JSON string member, if it is present and a string.
+fn string_field(value: &Value, key: &str) -> Option<String> {
+    value.get(key).and_then(Value::as_str).map(str::to_string)
 }
 
 fn as_u64(value: Option<&Value>) -> Option<u64> {

@@ -336,8 +336,7 @@ impl Uploader {
         chunk_size: u64,
         request: UploadRequest,
     ) -> Result<UploadSuccess, UploadError> {
-        let token = self.csrf_token().await?;
-        let mut upload = ChunkUpload::new(self, &request, token, size);
+        let mut upload = ChunkUpload::start(self, &request, size).await?;
         let chunk_len = usize::try_from(chunk_size).unwrap_or(usize::MAX).max(1);
         for chunk in bytes.chunks(chunk_len) {
             upload.send(chunk.to_vec()).await?;
@@ -355,8 +354,7 @@ impl Uploader {
         let mut file = tokio::fs::File::open(path)
             .await
             .map_err(|source| file_error(path, source))?;
-        let token = self.csrf_token().await?;
-        let mut upload = ChunkUpload::new(self, &request, token, size);
+        let mut upload = ChunkUpload::start(self, &request, size).await?;
         let mut offset = 0u64;
         while offset < size {
             let this_len = (size - offset).min(chunk_size) as usize;
@@ -407,7 +405,7 @@ impl Uploader {
             if request.ignore_warnings {
                 let file_key = status
                     .filekey
-                    .clone()
+                    .take()
                     .or_else(|| fallback_file_key.map(str::to_string))
                     .ok_or(UploadError::MissingFileKey)?;
                 status = self.stashed_upload(request, token, &file_key, true).await?;
@@ -487,8 +485,13 @@ struct ChunkUpload<'a> {
 }
 
 impl<'a> ChunkUpload<'a> {
-    fn new(uploader: &'a Uploader, request: &'a UploadRequest, token: String, size: u64) -> Self {
-        Self {
+    async fn start(
+        uploader: &'a Uploader,
+        request: &'a UploadRequest,
+        size: u64,
+    ) -> Result<Self, UploadError> {
+        let token = uploader.csrf_token().await?;
+        Ok(Self {
             uploader,
             request,
             token,
@@ -496,7 +499,7 @@ impl<'a> ChunkUpload<'a> {
             offset: 0,
             file_key: None,
             index: 0,
-        }
+        })
     }
 
     async fn upload_chunk(&self, chunk: Vec<u8>) -> Result<UploadStatus, UploadError> {
@@ -545,7 +548,7 @@ impl<'a> ChunkUpload<'a> {
         self.file_key = Some(
             status
                 .filekey
-                .or_else(|| self.file_key.clone())
+                .or_else(|| self.file_key.take())
                 .ok_or(UploadError::MissingFileKey)?,
         );
         self.offset = expected_offset;
